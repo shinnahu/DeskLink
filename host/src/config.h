@@ -32,6 +32,12 @@ class Config {
   // Reaching the PC over mobile data (remote.cpp): on unless turned off in the tray menu.
   bool RemoteAccess();
   void SetRemoteAccess(bool on);
+  // The outside port the router last forwarded to this PC, asked for first next time (0: none yet).
+  int RemotePort();
+  void SetRemotePort(int port);
+  // Where the router's UPnP description was found last time, asked when no router answers the search.
+  std::string RouterLocation();
+  void SetRouterLocation(const std::string& url);
 
   Bytes hostId;
   crypto::EcKey hostKey;
@@ -48,4 +54,6 @@ class Config {
   Bytes hostKeyProtected_;
   int overlayX_ = INT_MIN, overlayY_ = INT_MIN;
   bool remoteAccess_ = true;
+  int remotePort_ = 0;
+  std::string routerLocation_;
 };

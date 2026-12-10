@@ -4,9 +4,12 @@
 #include <vector>
 
 // Reaching this PC over mobile data with nothing else installed. The home router is asked (UPnP) to forward
-// DeskLink's TCP port to this PC and, where it supports that, to let IPv6 connections to it through. This is renewed
-// every 30 minutes and removed when DeskLink exits. Connections that come from the internet must start with a
-// "knock" that only a paired phone can make (server.cpp), so nobody else gets past the first 64 bytes.
+// DeskLink's TCP port to this PC and, where it supports that, to let IPv6 connections to it through. The forwarding
+// is looked at every 2 minutes and asked for again at once when the router lost it, renewed every 30 minutes, asked
+// for again a few seconds after the PC wakes up or its network changes, and removed when DeskLink exits. A failure is
+// tried again within seconds. The outside port this PC got is kept in its config and asked for first, so two PCs
+// behind one router don't swap ports. Connections that come from the internet must start with a "knock" that only a
+// paired phone can make (server.cpp), so nobody else gets past the first 64 bytes.
 namespace remote {
 
 // What the phone is told (HOST_INFO, after the addresses), so it can say what works. See PROTOCOL.md.
@@ -57,5 +60,7 @@ std::vector<std::string> StableGlobalIpv6();
 void SetTestLocation(const std::string& url);
 // Runs one refresh now (tests); returns the flags.
 uint8_t RefreshNowForTest(int port);
+// --test-find-router: looks for the real router as the agent does and asks it only questions that change nothing.
+int FindRouterSelfTest();
 #endif
 }  // namespace remote

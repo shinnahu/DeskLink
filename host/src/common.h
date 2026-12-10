@@ -64,6 +64,8 @@ struct RuntimeOptions {
                                       // clipboard history, the cloud clipboard and a running DeskLink leave it alone
   DWORD testGuiThread = 0;            // DESKLINK_TESTING: with --no-inject, the thread of the test's own window, whose
                                       // right-click menu may be closed before a paste
+  bool testRemoteFast = false;        // DESKLINK_TESTING: the router is asked 60 times as often (remote.cpp)
+  int testNetworkChangeAt = 0;        // DESKLINK_TESTING: this many seconds in, act as if the network changed
 };
 extern RuntimeOptions g_opt;
 

@@ -49,6 +49,11 @@ bool Config::LoadOrCreate() {
       port = atoi(v.c_str());
     } else if (k == "remote") {
       remoteAccess_ = v != "0";
+    } else if (k == "remote_port") {
+      remotePort_ = atoi(v.c_str());
+      if (remotePort_ <= 0 || remotePort_ > 65535) remotePort_ = 0;
+    } else if (k == "router") {
+      if (v.rfind("http://", 0) == 0) routerLocation_ = v;
     } else if (k == "overlay") {
       auto p = Split(v, ',');
       if (p.size() == 2) {
@@ -112,6 +117,8 @@ bool Config::SaveLocked() {
   o += "host_key=" + B64Encode(hostKeyProtected_) + "\n";
   o += "port=" + std::to_string(port) + "\n";
   o += std::string("remote=") + (remoteAccess_ ? "1" : "0") + "\n";
+  if (remotePort_ > 0) o += "remote_port=" + std::to_string(remotePort_) + "\n";
+  if (!routerLocation_.empty()) o += "router=" + routerLocation_ + "\n";
   if (overlayX_ != INT_MIN) o += "overlay=" + std::to_string(overlayX_) + "," + std::to_string(overlayY_) + "\n";
   for (auto& d : devices_) {
     o += "device=" + Hex(d.id) + "," + Hex(d.tokenHash) + "," + std::to_string(d.created) + "," +
@@ -133,6 +140,30 @@ bool Config::RemoteAccess() {
 void Config::SetRemoteAccess(bool on) {
   std::lock_guard<std::mutex> lk(mu_);
   remoteAccess_ = on;
+  SaveLocked();
+}
+
+int Config::RemotePort() {
+  std::lock_guard<std::mutex> lk(mu_);
+  return remotePort_;
+}
+
+void Config::SetRemotePort(int port) {
+  std::lock_guard<std::mutex> lk(mu_);
+  if (port == remotePort_) return;
+  remotePort_ = port;
+  SaveLocked();
+}
+
+std::string Config::RouterLocation() {
+  std::lock_guard<std::mutex> lk(mu_);
+  return routerLocation_;
+}
+
+void Config::SetRouterLocation(const std::string& url) {
+  std::lock_guard<std::mutex> lk(mu_);
+  if (url == routerLocation_ || url.find_first_of("\r\n") != std::string::npos) return;
+  routerLocation_ = url;
   SaveLocked();
 }
 

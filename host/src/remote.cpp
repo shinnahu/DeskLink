@@ -3,11 +3,14 @@
 #include "common.h"  // windows.h first: winhttp.h needs it
 
 #include <iphlpapi.h>
+#include <mswsock.h>
+#include <powrprof.h>
 #include <winhttp.h>
 
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdarg>
 #include <map>
 #include <thread>
 
@@ -15,14 +18,39 @@
 #include "strings.h"
 
 #pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "powrprof.lib")
 
 namespace remote {
 namespace {
 
 constexpr int kLeaseSeconds = 3600;
-constexpr auto kRenewEvery = std::chrono::minutes(30);
+
+// How often the router is asked, in seconds. Test builds can run all of it 60 times faster (--remote-fast).
+constexpr int kCheckEvery = 2 * 60;   // is the forwarding still there? (one question that changes nothing)
+constexpr int kRenewEvery = 30 * 60;  // ask for it again: its lease is an hour
+constexpr int kSettle = 5;            // after the PC wakes up or its network changes, before looking for the router
+int g_speed = 1;
+
+uint64_t Ms(int seconds) { return (uint64_t)seconds * 1000 / (uint64_t)g_speed; }
+
+// After a failure: 15 s, 30 s, 1 min, then every 2 minutes; after half an hour of that, every 5 minutes.
+int RetryAfter(int failures) {
+  if (failures <= 1) return 15;
+  if (failures == 2) return 30;
+  if (failures == 3) return 60;
+  return failures <= 18 ? 120 : 300;
+}
 
 // ---------------------------------------------------------------- small string helpers
+std::string Sf(const char* fmt, ...) {
+  char buf[1024];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  return buf;
+}
+
 std::string Trim(const std::string& s) {
   size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
   return a == std::string::npos ? "" : s.substr(a, b - a + 1);
@@ -95,6 +123,7 @@ std::string Resolve(const std::string& base, const std::string& u) {
 }
 
 // ---------------------------------------------------------------- HTTP to the router (never through a proxy)
+// Returns the HTTP status, 0 if the router didn't answer.
 int Http(const std::string& url, const wchar_t* method, const std::string& body, const std::string& soapAction,
          std::string& out) {
   out.clear();
@@ -149,29 +178,112 @@ int Http(const std::string& url, const wchar_t* method, const std::string& body,
 }
 
 // ---------------------------------------------------------------- UPnP: find the router (SSDP) and its services
-std::vector<std::string> DiscoverLocations() {
+struct Net {
+  std::string ip;                     // this PC's IPv4 address there
+  std::vector<std::string> gateways;  // its routers
+};
+
+// This PC's IPv4 networks that lead to a router: adapters that are up and have a default gateway.
+std::vector<Net> RouterNets() {
+  std::vector<Net> out;
+  ULONG size = 16 * 1024;
+  std::vector<uint8_t> buf(size);
+  auto* aa = (IP_ADAPTER_ADDRESSES*)buf.data();
+  ULONG flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+  ULONG r = GetAdaptersAddresses(AF_INET, flags, nullptr, aa, &size);
+  if (r == ERROR_BUFFER_OVERFLOW) {
+    buf.resize(size);
+    aa = (IP_ADAPTER_ADDRESSES*)buf.data();
+    r = GetAdaptersAddresses(AF_INET, flags, nullptr, aa, &size);
+  }
+  if (r != NO_ERROR) return out;
+  for (auto* a = aa; a; a = a->Next) {
+    if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+    std::vector<std::string> gws;
+    for (auto* g = a->FirstGatewayAddress; g; g = g->Next) {
+      if (g->Address.lpSockaddr->sa_family != AF_INET) continue;
+      auto* sin = (sockaddr_in*)g->Address.lpSockaddr;
+      if (sin->sin_addr.s_addr == 0) continue;
+      char host[INET_ADDRSTRLEN] = {};
+      inet_ntop(AF_INET, &sin->sin_addr, host, sizeof(host));
+      gws.push_back(host);
+    }
+    if (gws.empty()) continue;
+    for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
+      if (u->Address.lpSockaddr->sa_family != AF_INET) continue;
+      auto* sin = (sockaddr_in*)u->Address.lpSockaddr;
+      const uint8_t* b = (const uint8_t*)&sin->sin_addr;
+      if (b[0] == 169 && b[1] == 254) continue;  // no address from the network (yet)
+      char host[INET_ADDRSTRLEN] = {};
+      inet_ntop(AF_INET, &sin->sin_addr, host, sizeof(host));
+      out.push_back({host, gws});
+    }
+  }
+  return out;
+}
+
+// Asks for the router (SSDP M-SEARCH) on each network that leads to one: by multicast through that network's own
+// adapter, and the same question straight to its router, which doesn't depend on the way Windows sends a multicast
+// (out of a VPN's or a virtual machine's adapter, say). `searched`: on how many networks. `multicast` false (a
+// self-test): only the questions straight to the routers.
+std::vector<std::string> DiscoverLocations(int& searched, bool multicast = true) {
   std::vector<std::string> out;
-  SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-  if (s == INVALID_SOCKET) return out;
-  auto c = MakeScopeExit([&] { closesocket(s); });
-  sockaddr_in any{};
-  any.sin_family = AF_INET;
-  bind(s, (sockaddr*)&any, sizeof(any));
+  std::vector<Net> nets = RouterNets();
+  struct Sock {
+    SOCKET s;
+    const Net* net;
+  };
+  std::vector<Sock> socks;
+  auto c = MakeScopeExit([&] {
+    for (auto& k : socks) closesocket(k.s);
+  });
   DWORD ttl = 2;
-  setsockopt(s, IPPROTO_IP, IP_MULTICAST_TTL, (const char*)&ttl, sizeof(ttl));
-  sockaddr_in to{};
-  to.sin_family = AF_INET;
-  to.sin_port = htons(1900);
-  inet_pton(AF_INET, "239.255.255.250", &to.sin_addr);
+  auto open = [&](const char* ip) -> SOCKET {
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return s;
+    sockaddr_in me{};
+    me.sin_family = AF_INET;
+    if (ip) inet_pton(AF_INET, ip, &me.sin_addr);
+    if (bind(s, (sockaddr*)&me, sizeof(me)) != 0) {
+      closesocket(s);
+      return INVALID_SOCKET;
+    }
+    if (ip) setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, (const char*)&me.sin_addr, sizeof(me.sin_addr));
+    setsockopt(s, IPPROTO_IP, IP_MULTICAST_TTL, (const char*)&ttl, sizeof(ttl));
+    BOOL no = FALSE;  // a router that doesn't listen to direct questions answers "port unreachable": not an error here
+    DWORD got = 0;
+    WSAIoctl(s, SIO_UDP_CONNRESET, &no, sizeof(no), nullptr, 0, &got, nullptr, nullptr);
+    return s;
+  };
+  for (auto& n : nets) {
+    SOCKET s = open(n.ip.c_str());
+    if (s != INVALID_SOCKET) socks.push_back({s, &n});
+  }
+  if (socks.empty() && multicast) {  // no network with a router found: as before, the way Windows picks
+    SOCKET s = open(nullptr);
+    if (s != INVALID_SOCKET) socks.push_back({s, nullptr});
+  }
+  searched = (int)socks.size();
+  if (socks.empty()) return out;
   static const char* kSt[] = {"urn:schemas-upnp-org:device:InternetGatewayDevice:1",
                               "urn:schemas-upnp-org:device:InternetGatewayDevice:2",
                               "urn:schemas-upnp-org:service:WANIPConnection:1",
                               "urn:schemas-upnp-org:service:WANPPPConnection:1"};
-  for (int round = 0; round < 2; round++) {
+  auto search = [](SOCKET s, const std::string& ip) {
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(1900);
+    if (inet_pton(AF_INET, ip.c_str(), &to.sin_addr) != 1) return;
     for (const char* st : kSt) {
-      std::string m = std::string("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ") +
-                      st + "\r\n\r\n";
+      std::string m = "M-SEARCH * HTTP/1.1\r\nHOST: " + ip + ":1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: " + st + "\r\n\r\n";
       sendto(s, m.data(), (int)m.size(), 0, (sockaddr*)&to, sizeof(to));
+    }
+  };
+  for (int round = 0; round < 2; round++) {
+    for (auto& k : socks) {
+      if (multicast) search(k.s, "239.255.255.250");
+      if (k.net)
+        for (auto& g : k.net->gateways) search(k.s, g);
     }
   }
   uint64_t end = NowMs() + 2500;
@@ -179,19 +291,30 @@ std::vector<std::string> DiscoverLocations() {
   while (NowMs() < end) {
     fd_set fs;
     FD_ZERO(&fs);
-    FD_SET(s, &fs);
+    for (auto& k : socks) FD_SET(k.s, &fs);
     timeval tv{0, 200000};
     if (select(0, &fs, nullptr, nullptr, &tv) <= 0) continue;
-    int n = recv(s, buf, sizeof(buf) - 1, 0);
-    if (n <= 0) continue;
-    std::string r(buf, (size_t)n);
-    std::string low = Lower(r);
-    size_t k = low.find("\nlocation:");
-    if (k == std::string::npos) continue;
-    size_t v = k + 10, e = r.find("\r\n", v);
-    std::string loc = Trim(r.substr(v, e == std::string::npos ? std::string::npos : e - v));
-    if (loc.rfind("http://", 0) == 0 && std::find(out.begin(), out.end(), loc) == out.end()) out.push_back(loc);
+    for (auto& k : socks) {
+      if (!FD_ISSET(k.s, &fs)) continue;
+      int n = recv(k.s, buf, sizeof(buf) - 1, 0);
+      if (n <= 0) continue;
+      std::string r(buf, (size_t)n);
+      std::string low = Lower(r);
+      size_t at = low.find("\nlocation:");
+      if (at == std::string::npos) continue;
+      size_t v = at + 10, e = r.find("\r\n", v);
+      std::string loc = Trim(r.substr(v, e == std::string::npos ? std::string::npos : e - v));
+      if (loc.rfind("http://", 0) == 0 && std::find(out.begin(), out.end(), loc) == out.end()) out.push_back(loc);
+    }
   }
+  // first the routers this PC goes out through
+  std::stable_partition(out.begin(), out.end(), [&](const std::string& loc) {
+    std::string h = HostOf(loc);
+    for (auto& n : nets)
+      for (auto& g : n.gateways)
+        if (g == h) return true;
+    return false;
+  });
   return out;
 }
 
@@ -288,53 +411,33 @@ bool IsPublicV4(const std::string& ip) {
   return true;
 }
 
-// Forwards the TCP port to this PC. Tries the same port outside, then a few others if someone else has it.
-bool MapPort(const Soap& sv, int port, const std::string& client, int& extOut) {
-  for (int i = 0; i < 4; i++) {
-    int ext = i == 0 ? port : port + 1000 * i + 7;
-    for (int lease : {kLeaseSeconds, 0}) {
-      std::string resp;
-      std::string args = Arg("NewRemoteHost", "") + Arg("NewExternalPort", ext) + Arg("NewProtocol", "TCP") +
-                         Arg("NewInternalPort", port) + Arg("NewInternalClient", client) + Arg("NewEnabled", "1") +
-                         Arg("NewPortMappingDescription", "DeskLink") + Arg("NewLeaseDuration", lease);
-      if (Call(sv, "AddPortMapping", args, resp) == 200) {
-        extOut = ext;
-        return true;
-      }
-      int err = ErrorCode(resp);
-      if (err == 725 && lease != 0) continue;  // OnlyPermanentLeasesSupported
-      if (err == 718) {                        // ConflictInMappingEntry: is it ours already?
-        std::string r2;
-        std::string q = Arg("NewRemoteHost", "") + Arg("NewExternalPort", ext) + Arg("NewProtocol", "TCP");
-        if (Call(sv, "GetSpecificPortMappingEntry", q, r2) == 200 && Tag(r2, "NewInternalClient") == client &&
-            atoi(Tag(r2, "NewInternalPort").c_str()) == port) {
-          extOut = ext;
-          return true;
-        }
-        break;  // someone else's: try another outside port
-      }
-      Log("remote: AddPortMapping %d refused (error %d)", ext, err);
-      return false;  // not authorized, or the router won't do it
-    }
-  }
-  return false;
-}
-
 // ---------------------------------------------------------------- state
 std::mutex g_mu;
 std::condition_variable g_cv;
 bool g_stop = false, g_wake = false;
+uint64_t g_netAt = 0;  // when to act on a network change or a wake from sleep (NowMs; 0: none pending)
+std::string g_netWhy;
 std::thread g_thread;
 int g_port = 0;
 uint8_t g_flags = CHECKING;
 std::string g_public;
 std::string g_testLocation;
+HANDLE g_addrNotify = nullptr;
+HPOWERNOTIFY g_powerNotify = nullptr;
 
 // worker-thread only
 Gateway g_gw;
-Soap g_wan;          // the WAN service in use
-int g_mappedExt = 0;
+Soap g_wan;                 // the WAN service in use
+int g_mappedExt = 0;        // the outside port the router forwards to this PC (0: none)
+std::string g_mappedClient; // and the address it forwards it to
 std::map<std::string, std::string> g_pinholes;  // IPv6 address -> the router's UniqueID
+std::string g_problem;      // the last failure logged: one that repeats is logged once
+
+void Problem(const std::string& what) {
+  if (what == g_problem) return;
+  g_problem = what;
+  Log("remote: %s", what.c_str());
+}
 
 void Publish(uint8_t f, const std::string& pub) {
   std::lock_guard<std::mutex> lk(g_mu);
@@ -343,20 +446,174 @@ void Publish(uint8_t f, const std::string& pub) {
   g_public = pub;
 }
 
+// ---------------------------------------------------------------- port forwarding (IPv4)
+// The forwardings this PC asks for carry its name, so that it knows its own again after its address changed.
+std::string MappingName() {
+  std::string id = g_app ? Hex(g_app->cfg.hostId) : "";
+  return id.size() >= 8 ? "DeskLink " + id.substr(0, 8) : "DeskLink";
+}
+
+struct Entry {
+  std::string client, name;
+  int port = 0;
+};
+
+// What the router forwards this outside TCP port to (GetSpecificPortMappingEntry). Returns the HTTP status (200: it
+// forwards it; 0: no answer); `err` the UPnP error code (714: it forwards nothing there).
+int GetEntry(const Soap& sv, int ext, Entry& e, int* err = nullptr) {
+  std::string r;
+  int code = Call(sv, "GetSpecificPortMappingEntry",
+                  Arg("NewRemoteHost", "") + Arg("NewExternalPort", ext) + Arg("NewProtocol", "TCP"), r);
+  if (code == 200) {
+    e.client = Tag(r, "NewInternalClient");
+    e.port = atoi(Tag(r, "NewInternalPort").c_str());
+    e.name = Tag(r, "NewPortMappingDescription");
+  }
+  if (err) *err = code == 200 ? 0 : ErrorCode(r);
+  return code;
+}
+
+int Delete(const Soap& sv, int ext) {
+  std::string r;
+  return Call(sv, "DeletePortMapping", Arg("NewRemoteHost", "") + Arg("NewExternalPort", ext) + Arg("NewProtocol", "TCP"), r);
+}
+
+// AddPortMapping for an hour or, where the router takes only permanent forwardings (725), for good.
+int Add(const Soap& sv, int ext, int port, const std::string& client, int& err) {
+  int code = 0;
+  for (int lease : {kLeaseSeconds, 0}) {
+    std::string resp;
+    std::string args = Arg("NewRemoteHost", "") + Arg("NewExternalPort", ext) + Arg("NewProtocol", "TCP") +
+                       Arg("NewInternalPort", port) + Arg("NewInternalClient", client) + Arg("NewEnabled", "1") +
+                       Arg("NewPortMappingDescription", MappingName()) + Arg("NewLeaseDuration", lease);
+    code = Call(sv, "AddPortMapping", args, resp);
+    err = code == 200 ? 0 : ErrorCode(resp);
+    if (err != 725) break;  // OnlyPermanentLeasesSupported: once more, permanent
+  }
+  return code;
+}
+
+enum class Map { OK, TAKEN, REFUSED, NO_ANSWER };
+
+// Forwards an outside TCP port to this PC. The one it had last time comes first: two PCs behind one router then keep
+// one each, and each phone keeps reaching its PC at the address it saved. Then 47810, 48817, 49817 ... 54817, the
+// first that nobody else has.
+Map MapPort(const Soap& sv, int port, const std::string& client, int& extOut) {
+  std::vector<int> exts;
+  int last = g_app ? g_app->cfg.RemotePort() : 0;
+  if (last > 0 && last < 65536) exts.push_back(last);
+  for (int i = 0; i < 8; i++) {
+    int e = i == 0 ? port : port + 1000 * i + 7;
+    if (e < 65536 && std::find(exts.begin(), exts.end(), e) == exts.end()) exts.push_back(e);
+  }
+  std::string name = MappingName();
+  std::string taken;
+  for (int ext : exts) {
+    int err = 0;
+    int code = Add(sv, ext, port, client, err);
+    if (code == 200) {
+      extOut = ext;
+      return Map::OK;
+    }
+    if (code == 0 || code == 404) return Map::NO_ANSWER;  // its UPnP moved (it restarted) or stopped
+    if (err != 718) {
+      Problem(Sf("AddPortMapping %d refused (HTTP %d, error %d)", ext, code, err));
+      return Map::REFUSED;  // not allowed, or the router won't do it
+    }
+    // ConflictInMappingEntry: the router forwards this port already. If to this PC (now, or at an address it had
+    // before): take that down and ask again. Some routers answer 718 instead of renewing a forwarding, which would
+    // then end when its hour is up.
+    Entry e;
+    bool known = GetEntry(sv, ext, e) == 200;
+    bool mineNow = known && e.client == client && e.port == port;
+    bool mineBefore = known && !mineNow && e.name == name;
+    if (mineNow || mineBefore) {
+      Delete(sv, ext);
+      if (mineBefore) Log("remote: removed this PC's old forwarding of port %d (to %s)", ext, e.client.c_str());
+      if (Add(sv, ext, port, client, err) == 200) {
+        extOut = ext;
+        return Map::OK;
+      }
+      Entry again;
+      if (GetEntry(sv, ext, again) == 200 && again.client == client && again.port == port) {
+        extOut = ext;
+        return Map::OK;
+      }
+    }
+    taken += (taken.empty() ? "" : ", ") + std::to_string(ext) +
+             (known ? " (" + e.client + ":" + std::to_string(e.port) + " '" + e.name + "')" : "");
+  }
+  Problem("every outside port is taken: " + taken);
+  return Map::TAKEN;
+}
+
+// Takes this PC's forwarding off the router, unless the router gave that port to someone else meanwhile.
+void RemoveForwarding() {
+  if (!g_mappedExt || g_wan.control.empty()) return;
+  Entry e;
+  if (GetEntry(g_wan, g_mappedExt, e) != 200 || (e.client == g_mappedClient && e.port == g_port)) Delete(g_wan, g_mappedExt);
+  g_mappedExt = 0;
+}
+
+// Is the forwarding still on the router? One question that changes nothing. False: it's gone, or the router didn't
+// answer (then it is looked for again).
+bool StillForwarded() {
+  if (!g_mappedExt || g_wan.control.empty()) return false;
+  Entry e;
+  int err = 0;
+  int code = GetEntry(g_wan, g_mappedExt, e, &err);
+  if (code == 200 && e.client == g_mappedClient && e.port == g_port) return true;
+  if (code == 200) {
+    Log("remote: the router now forwards port %d to %s ('%s'), not to this PC", g_mappedExt, e.client.c_str(),
+        e.name.c_str());
+    g_mappedExt = 0;  // someone else's: never take it down
+  } else if (code == 0 || code == 404) {
+    Log("remote: the router didn't answer at %s (%s): looking for it again", g_wan.control.c_str(),
+        code ? "HTTP 404" : "no answer");
+    g_gw.ok = false;  // its UPnP moved (it restarted)
+  } else if (err == 714) {
+    Log("remote: the router no longer forwards port %d: asking again", g_mappedExt);
+  }
+  // other answers: it can't say (no such question there), so ask for the forwarding again, which renews it
+  return false;
+}
+
+// Where the router answered last time (kept in the config), if it's still this PC's router: asked when no router
+// answers the search. Some routers don't answer a search sent straight to them, and their description often stays put.
+std::string KnownLocation() {
+  std::string loc = g_app ? g_app->cfg.RouterLocation() : "";
+  if (loc.empty()) return "";
+  std::string host = HostOf(loc);
+  for (auto& n : RouterNets())
+    for (auto& g : n.gateways)
+      if (g == host) return loc;
+  return "";
+}
+
 bool FindGateway() {
   std::vector<std::string> locs;
+  int searched = 0;
+  bool answered = true;  // some router answered the search (not only the address known from last time)
   if (!g_testLocation.empty()) {
     locs.push_back(g_testLocation);
   } else {
 #ifdef DESKLINK_TESTING
     return false;  // test builds never look for the real router
 #else
-    locs = DiscoverLocations();
+    locs = DiscoverLocations(searched);
+    answered = !locs.empty();
+    std::string known = KnownLocation();
+    if (!known.empty() && std::find(locs.begin(), locs.end(), known) == locs.end()) locs.push_back(known);
 #endif
+  }
+  if (locs.empty()) {
+    Problem(Sf("no router answered (asked on %d network%s)", searched, searched == 1 ? "" : "s"));
+    return false;
   }
   for (auto& l : locs) {
     Gateway g;
     if (!LoadGateway(l, g)) continue;
+    if (g_app && g_testLocation.empty()) g_app->cfg.SetRouterLocation(l);
     g_gw = g;
     g_wan = {};
     for (auto& w : g.wans) {  // the WAN connection that has an internet address
@@ -371,6 +628,9 @@ bool FindGateway() {
         g.fw.control.empty() ? "no" : "yes", g.localIp.c_str());
     return true;
   }
+  Problem(answered ? "couldn't read the router's description at " + locs[0] + (locs.size() > 1 ? " (nor at the others)" : "")
+                   : Sf("no router answered (asked on %d network%s), nor at %s, where it was last time", searched,
+                        searched == 1 ? "" : "s", locs[0].c_str()));
   return false;
 }
 
@@ -405,50 +665,82 @@ bool OpenV6(int port, const std::vector<std::string>& addrs) {
   return any;
 }
 
-void Refresh() {
+enum class Outcome {
+  FORWARDED,     // reachable at the router's internet address
+  NOT_POSSIBLE,  // the internet company shares the address (CGNAT), or the router has no IPv4 forwarding at all
+  FAILED,        // no router answered, or it wouldn't forward the port: try again soon
+};
+
+Outcome Refresh() {
   std::vector<std::string> v6 = StableGlobalIpv6();
   uint8_t f = 0;
   std::string pub;
-  if (!g_gw.ok && !FindGateway()) {
-    f |= NO_UPNP;
-  } else {
-    std::string ext;
-    if (!g_wan.control.empty()) {
-      std::string r;
-      if (Call(g_wan, "GetExternalIPAddress", "", r) == 200) ext = Tag(r, "NewExternalIPAddress");
-      if (!ext.empty() && !IsPublicV4(ext)) {
+  Outcome out = Outcome::FAILED;
+  for (int round = 0; round < 2; round++) {  // twice when the router's UPnP moved (it restarted at another address)
+    f = 0;
+    pub.clear();
+    out = Outcome::FAILED;
+    if (!g_gw.ok && !FindGateway()) {
+      f |= NO_UPNP;
+      break;
+    }
+    std::string me = LocalIpToward(HostOf(g_gw.location));  // this PC's address may have changed since
+    if (!me.empty()) g_gw.localIp = me;
+    bool moved = false;
+    if (g_wan.control.empty()) {
+      out = Outcome::NOT_POSSIBLE;  // only IPv6 firewall control on this router
+    } else {
+      std::string r, ext;
+      int code = Call(g_wan, "GetExternalIPAddress", "", r);
+      if (code == 200) ext = Tag(r, "NewExternalIPAddress");
+      if (code == 0 || code == 404) {
+        moved = true;
+      } else if (!ext.empty() && !IsPublicV4(ext)) {
         // The internet company shares one address between many homes (CGNAT): forwarding the port can't make the
         // PC reachable, and would only open it to that company's own network. So don't (and undo an older one).
         f |= SHARED_IPV4;
-        if (g_mappedExt) {
-          Call(g_wan, "DeletePortMapping", Arg("NewRemoteHost", "") + Arg("NewExternalPort", g_mappedExt) + Arg("NewProtocol", "TCP"), r);
-          g_mappedExt = 0;
-        }
+        RemoveForwarding();
+        out = Outcome::NOT_POSSIBLE;
       } else {
         int extPort = 0;
-        bool mapped = MapPort(g_wan, g_port, g_gw.localIp, extPort);
-        if (mapped) g_mappedExt = extPort;
-        if (mapped && !ext.empty()) {
-          f |= IPV4;
-          pub = extPort == g_port ? ext : ext + ":" + std::to_string(extPort);
+        Map m = MapPort(g_wan, g_port, g_gw.localIp, extPort);
+        if (m == Map::NO_ANSWER) {
+          moved = true;
+        } else if (m == Map::OK) {
+          g_mappedExt = extPort;
+          g_mappedClient = g_gw.localIp;
+          if (g_app && g_app->cfg.RemotePort() != extPort) g_app->cfg.SetRemotePort(extPort);  // asked for first next time
+          if (!ext.empty()) {
+            f |= IPV4;
+            pub = extPort == g_port ? ext : ext + ":" + std::to_string(extPort);
+            out = Outcome::FORWARDED;
+          } else {
+            Problem(Sf("the router forwards port %d but doesn't say its internet address (HTTP %d)", extPort, code));
+            f |= NO_UPNP;
+          }
         } else {
-          if (!mapped && ext.empty()) g_gw.ok = false;  // the router stopped answering: look for it again next time
-          f |= NO_UPNP;  // or it answers but won't forward the port
+          f |= NO_UPNP;  // it answers but won't forward the port
         }
       }
     }
+    if (moved) {
+      Problem("the router stopped answering at " + g_wan.control);
+      g_gw.ok = false;  // look for it again: its UPnP may have restarted at another address
+      f |= NO_UPNP;
+      if (round == 0) continue;
+      break;
+    }
     if (OpenV6(g_port, v6)) f |= IPV6;
+    break;
   }
   if (!v6.empty() && !(f & IPV6)) f |= IPV6_MAYBE;
   Publish(f, pub);
+  if (out == Outcome::FORWARDED) g_problem.clear();  // a failure later on is logged again
+  return out;
 }
 
 void RemoveAll() {
-  if (g_mappedExt && !g_wan.control.empty()) {
-    std::string r;
-    Call(g_wan, "DeletePortMapping", Arg("NewRemoteHost", "") + Arg("NewExternalPort", g_mappedExt) + Arg("NewProtocol", "TCP"), r);
-    g_mappedExt = 0;
-  }
+  RemoveForwarding();
   for (auto& p : g_pinholes) {
     std::string r;
     Call(g_gw.fw, "DeletePinhole", Arg("UniqueID", p.second), r);
@@ -456,29 +748,82 @@ void RemoveAll() {
   g_pinholes.clear();
 }
 
-void Loop() {
+// ---------------------------------------------------------------- network changes and waking from sleep
+void NetworkChanged(const char* why) {
   {
-    std::unique_lock<std::mutex> lk(g_mu);
-    g_cv.wait_for(lk, std::chrono::seconds(3), [] { return g_stop; });  // let the network settle after boot
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (!g_netAt) {  // the events of one change come together: act once, a few seconds after the first
+      g_netAt = NowMs() + Ms(kSettle);
+      g_netWhy = why;
+    }
   }
-  bool active = false;
+  g_cv.notify_all();
+}
+
+VOID NETIOAPI_API_ OnAddressChange(PVOID, PMIB_UNICASTIPADDRESS_ROW, MIB_NOTIFICATION_TYPE type) {
+  if (type != MibInitialNotification) NetworkChanged("the network changed");
+}
+
+ULONG CALLBACK OnPower(PVOID, ULONG type, PVOID) {
+  if (type == PBT_APMRESUMEAUTOMATIC || type == PBT_APMRESUMESUSPEND) NetworkChanged("the PC woke up");
+  return ERROR_SUCCESS;
+}
+
+// Waits `ms`, or less: until Stop, SetEnabled, or a network change or wake-up has settled.
+void WaitFor(uint64_t ms) {
+  std::unique_lock<std::mutex> lk(g_mu);
+  uint64_t until = NowMs() + ms;
   for (;;) {
+    if (g_stop || g_wake) return;
+    uint64_t now = NowMs();
+    uint64_t end = g_netAt ? std::min(until, g_netAt) : until;
+    if (now >= end) return;
+    g_cv.wait_for(lk, std::chrono::milliseconds(end - now));
+  }
+}
+
+// The forwarding is asked for when DeskLink starts, looked at every 2 minutes and asked for again at once when the
+// router lost it, renewed every 30 minutes, and asked for again a few seconds after the PC wakes up or its network
+// changes. A failure is tried again in 15 s, 30 s, 1 min, then every 2 minutes (5 after half an hour).
+void Loop() {
+  WaitFor(Ms(3));  // let the network settle after boot
+  bool active = false;
+  uint64_t renewAt = 0;
+  int failures = 0;
+  Outcome last = Outcome::FAILED;
+  for (;;) {
+    std::string why;
     {
       std::lock_guard<std::mutex> lk(g_mu);
       if (g_stop) break;
+      g_wake = false;
+      if (g_netAt && NowMs() >= g_netAt) {
+        why = g_netWhy;
+        g_netAt = 0;
+      }
     }
-    if (Enabled()) {
-      Refresh();
-      active = true;
-    } else {
+    if (!Enabled()) {
       if (active) RemoveAll();
       active = false;
+      failures = 0;
       Publish(OFF, "");
+      WaitFor(Ms(kRenewEvery));
+      continue;
     }
-    std::unique_lock<std::mutex> lk(g_mu);
-    g_cv.wait_for(lk, kRenewEvery, [] { return g_stop || g_wake; });
-    if (g_stop) break;
-    g_wake = false;
+    if (!why.empty()) {
+      Log("remote: %s: looking for the router again", why.c_str());
+      g_gw.ok = false;  // it may be another network now
+      renewAt = 0;
+    }
+    if (!active || last != Outcome::FORWARDED || NowMs() >= renewAt || !StillForwarded()) {
+      last = Refresh();
+      active = true;
+      renewAt = NowMs() + Ms(kRenewEvery);
+    }
+    failures = last == Outcome::FAILED ? failures + 1 : 0;
+    WaitFor(last == Outcome::FORWARDED      ? Ms(kCheckEvery)
+            : last == Outcome::NOT_POSSIBLE ? Ms(kRenewEvery)
+                                            : Ms(RetryAfter(failures)));
   }
   if (active) RemoveAll();
 }
@@ -488,17 +833,37 @@ void Loop() {
 // ---------------------------------------------------------------- public
 void Start(int port) {
   g_port = port;
+#ifdef DESKLINK_TESTING
+  if (g_opt.testRemoteFast) g_speed = 60;
+#endif
   {
     std::lock_guard<std::mutex> lk(g_mu);
     g_flags = Enabled() ? CHECKING : OFF;
   }
 #ifdef DESKLINK_TESTING
   if (g_testLocation.empty()) return;  // tests drive it with RefreshNowForTest
+  if (g_opt.testNetworkChangeAt > 0) {
+    std::thread([] {
+      Sleep((DWORD)g_opt.testNetworkChangeAt * 1000);
+      NetworkChanged("the network changed");
+    }).detach();
+  }
 #endif
+  NotifyUnicastIpAddressChange(AF_INET, OnAddressChange, nullptr, FALSE, &g_addrNotify);
+  static DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS power{OnPower, nullptr};
+  PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, &power, &g_powerNotify);
   g_thread = std::thread(Loop);
 }
 
 void Stop() {
+  if (g_addrNotify) {
+    CancelMibChangeNotify2(g_addrNotify);
+    g_addrNotify = nullptr;
+  }
+  if (g_powerNotify) {
+    PowerUnregisterSuspendResumeNotification(g_powerNotify);
+    g_powerNotify = nullptr;
+  }
   {
     std::lock_guard<std::mutex> lk(g_mu);
     g_stop = true;
@@ -704,6 +1069,55 @@ uint8_t RefreshNowForTest(int port) {
   g_port = port;
   Refresh();
   return Flags();
+}
+
+// Looks for the real router the way the agent does, and asks it only questions that change nothing: its address on
+// the internet. Then once more with only the questions straight to the routers (no multicast).
+int FindRouterSelfTest() {
+  WSADATA wsa;
+  WSAStartup(MAKEWORD(2, 2), &wsa);
+  auto nets = RouterNets();
+  Log("findtest: %zu network(s) with a router", nets.size());
+  for (auto& n : nets) {
+    std::string gws;
+    for (auto& g : n.gateways) gws += (gws.empty() ? "" : ", ") + g;
+    Log("findtest:   this PC %s, router %s", n.ip.c_str(), gws.c_str());
+  }
+  int failures = 0;
+  for (bool multicast : {true, false}) {
+    int searched = 0;
+    uint64_t t0 = NowMs();
+    auto locs = DiscoverLocations(searched, multicast);
+    Log("findtest: %s on %d network(s): %zu answer(s) in %llu ms", multicast ? "multicast + direct" : "direct only",
+        searched, locs.size(), (unsigned long long)(NowMs() - t0));
+    for (auto& l : locs) Log("findtest:   %s", l.c_str());
+    if (locs.empty()) {
+      if (multicast) failures++;  // the direct question alone: some routers don't answer it (information only)
+      continue;
+    }
+    Gateway g;
+    if (!LoadGateway(locs[0], g)) {
+      Log("findtest: FAIL couldn't read %s", locs[0].c_str());
+      failures++;
+      continue;
+    }
+    std::string ext;
+    for (auto& w : g.wans) {
+      std::string r;
+      if (Call(w, "GetExternalIPAddress", "", r) == 200) ext = Tag(r, "NewExternalIPAddress");
+      if (!ext.empty()) break;
+    }
+    Log("findtest: %zu WAN service(s), internet address %s, this PC %s", g.wans.size(), ext.empty() ? "?" : ext.c_str(),
+        g.localIp.c_str());
+    if (multicast) {  // what the agent asks when no router answers: the description where it was found
+      std::string d;
+      int code = Http(locs[0], L"GET", "", "", d);
+      Log("findtest: asked straight at %s: HTTP %d", locs[0].c_str(), code);
+      if (code != 200) failures++;
+    }
+  }
+  Log("findtest: %s", failures ? "FAIL" : "PASS");
+  return failures ? 1 : 0;
 }
 #endif
 

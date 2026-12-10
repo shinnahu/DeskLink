@@ -1,6 +1,6 @@
 # DeskLink Host (Windows)
 
-Native C++ (Win32 + Direct3D 11 + Media Foundation + WASAPI + WIC + CNG). One 748 KB `.exe`, no runtime to
+Native C++ (Win32 + Direct3D 11 + Media Foundation + WASAPI + WIC + CNG). One 775 KB `.exe`, no runtime to
 install.
 
 ## Pipeline
@@ -61,7 +61,7 @@ WASAPI loopback of the default output (48 kHz 16-bit stereo, converted by Window
 |---|---|
 | `main.cpp` | modes: agent (default), `--install`, `--uninstall`, `--service`, self-tests |
 | `server.cpp` | TCP listener, handshake (+ the knock required from the internet), AUTH / STATUS_QUERY / pairing, UDP LAN discovery |
-| `remote.cpp` | mobile data: UPnP on the home router (port forward, IPv6 pinhole), renewed every 30 min; home-vs-internet peers |
+| `remote.cpp` | mobile data: UPnP on the home router (port forward, IPv6 pinhole): looked at every 2 min and put back when the router lost it, renewed every 30 min, tried again within seconds after a failure and after a wake-up or network change; the PC's own outside port kept (config `remote_port`); home-vs-internet peers |
 | `session.cpp` | one phone connection: reader + writer threads (video before file data), ping, dispatch; the phone's own log lines (`phone:`, what its video decoder did); a side connection (a phone's backup) takes only file messages; a pause may keep the sound |
 | `channel.cpp`, `crypto.cpp` | ECDH P-256 + ECDSA host identity + HKDF + AES-256-GCM (Windows CNG) |
 | `capture.cpp`, `encoder.cpp`, `h264.cpp` | capture, colour conversion, H.264, flow/rate control, cursor |
@@ -142,6 +142,17 @@ DeskLinkHostTest.exe ... --peers-are-internet
 DeskLinkHostTest.exe ... --no-inject
 :: treat 127.0.0.1 as this PC's router (pairing from it is refused)
 DeskLinkHostTest.exe ... --router-is-loopback
+:: ask the router 60 times as often (a look every 2 s instead of every 2 minutes)
+DeskLinkHostTest.exe ... --remote-fast
+:: this many seconds in, act as if the network changed (Windows' own signal can't be made in a test)
+DeskLinkHostTest.exe ... --test-network-change 2
+:: the forwarding against a fake router (34 checks, about a minute; ports 47910 and 47999 on 127.0.0.1): kept up, put back
+:: when the router loses it or moves, asked for again soon after a failure, renewed where the router answers 718, the
+:: PC's own outside port kept, its own older forwarding replaced, nothing of anyone else's touched
+node tools\remotetest.mjs build\DeskLinkHostTest.exe %TEMP%\remotetest
+:: the real router, asked only what changes nothing: found through each adapter that leads to a router (and with
+:: only the question sent straight to it), its description, its internet address
+DeskLinkHostTest.exe --data %TEMP%\dl --test-find-router
 ```
 
 ## Files on disk

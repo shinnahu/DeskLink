@@ -4,7 +4,7 @@ A lightweight remote desktop made of two small programs, with no browser, no Chr
 
 | part | file | size |
 |---|---|---|
-| Windows host (your PC) | `dist/DeskLinkHost.exe` | 748 KB (version 2.12), no install required to try |
+| Windows host (your PC) | `dist/DeskLinkHost.exe` | 775 KB (version 2.13), no install required to try |
 | Android app (your phone) | `dist/DeskLink.apk` | 213 KB (version 2.17) |
 
 On GitHub, both files are attached to the latest release (*Releases*, on the right of the repository page) rather than
@@ -331,8 +331,12 @@ DeskLink connects the phone straight to the PC, with no server in between. At ho
 opens the way in by itself, with nothing else to install:
 
 * **The router**: DeskLink asks it (UPnP) to forward DeskLink's port, TCP 47810, to the PC. Where the router supports
-  it, DeskLink also asks it to let IPv6 connections to the PC through. This is renewed every 30 minutes and undone when
-  DeskLink stops.
+  it, DeskLink also asks it to let IPv6 connections to the PC through. Every 2 minutes DeskLink looks whether the
+  router still forwards the port, and asks again at once if it doesn't (a router may lose it when it restarts). It
+  renews it every 30 minutes, asks again a few seconds after the PC wakes up or its network changes, tries again 15
+  seconds after a failure (then less often, down to every 5 minutes), and undoes it when DeskLink stops. With two PCs
+  behind one router, the second gets another outside port (48817, 49817…); from then on each PC asks for its own port
+  first, so that the port its phones know stays the same.
 * **The phone**: after updating, connect once at home. The PC then tells the phone its internet address, and from then
   on the phone tries it whenever Wi‑Fi can't reach the PC.
 
@@ -599,6 +603,40 @@ Android's installer, and the installer then closes at once without showing anyth
 `InstallStart.java` in AOSP, read on 2026-11-28). When no app opens a file, the note now says so; before, a short
 message showed only its name. Checked with unit tests (3 new): *Open* hands an APK and a photo to Android with the
 right type and leave to read them, and the note when nothing opens it. Not yet tried on the phone.
+Version 2.13 (PC only) keeps the router's port forwarding up. A PC that shares its router with another DeskLink PC
+could rarely be reached over mobile data. Its log, which covers at least 32 days: after DeskLink started or the PC woke
+up, the first try often found no router, and DeskLink then waited 30 minutes before trying again; many times it never
+got the forwarding before the next restart. When it got one, its outside port changed between 47810, 48817, 49817 and
+50817, and a phone hears of a new port only from the PC, once connected to it (at home, for instance). The router's
+UPnP answered at 10 different addresses.
+In 2.13:
+* every 2 minutes the PC asks the router whether it still forwards the port (a question that changes nothing), and
+  asks for the forwarding again at once when it doesn't; when the router doesn't answer at its old address, it is
+  looked for again;
+* after a failure it tries again in 15 s, 30 s, 1 minute, then every 2 minutes (every 5 after half an hour), instead
+  of every 30 minutes; and a few seconds after the PC wakes up or its network changes;
+* the search for the router goes out through each network adapter that leads to a router, and straight to the router
+  too; when nothing answers, the PC asks at the address where it found the router last time;
+* the PC keeps the outside port it got (`remote_port` in its config) and asks for it first, so that each of two PCs
+  behind one router keeps its own. Its forwardings carry its name (`DeskLink` and the start of its ID), so it replaces
+  its own forwarding from an address it had before; where the router answers 718 instead of renewing the PC's own
+  forwarding, it takes it down and adds it again, before its hour runs out;
+* a port the router gave to someone else is left alone, also when DeskLink exits; the log says why a forwarding
+  failed (no router, refused, every port taken and by whom, the router moved), once and not at every try.
+Checked on this PC:
+* against a fake router on 127.0.0.1 (`host/tools/remotetest.mjs`, 34 checks, run 60 times faster than DeskLink):
+  after the router restarted (forwardings gone, its UPnP at another address) and after it forgot the forwarding, the
+  forwarding was back in 2.0 minutes at DeskLink's pace; with the router away for 9 minutes, the PC said so in its log
+  and to phones, and had the forwarding back within 0.4 minutes after the router returned; with the router refusing,
+  it kept asking every few seconds, logged the refusal once, and had the forwarding 1.8 minutes after the router took
+  it again (two runs). With 47910 taken by another PC, it took 48917, kept it in its config, told phones `…:48917`, and after a
+  restart of the router asked for 48917 again and never for the free 47910. Its own forwarding from another address
+  was replaced; with every port taken, the log said by whom; on a router that answers 718, the renewal took the
+  forwarding down and added it again; a network change (simulated) made it look for the router again; on exit the
+  forwarding was taken off the router.
+* on the real router, with only questions that change nothing (`--test-find-router`): the search through this PC's
+  adapter found it; it doesn't answer a search sent straight to it; its description answered at the address where it
+  was found. Nothing was added to the router.
 
 Not yet verified:
 * the installed-service features (lock screen, UAC, Ctrl+Alt+Del);
@@ -627,6 +665,10 @@ Not yet verified:
   *Stay connected* with the phone locked (whether Android lets the service start as DeskLink leaves the screen, and
   the PC's sound on the lock screen for a long time). On the PC: the installed service's backup folder (as the
   signed-in user), and a Pictures folder in OneDrive.
+* PC 2.13 on a real router: the forwarding kept over days, with two PCs behind one router; asking at the router's
+  address from last time when the search finds nothing (the test build never looks for the real router); whether
+  Windows' own signals for waking up and for a network change reach the installed service (the test only simulated
+  them); and the PC that couldn't be reached, reached over mobile data.
 
 ## Build from source
 
