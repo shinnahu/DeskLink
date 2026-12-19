@@ -85,9 +85,16 @@ enum : uint8_t { FILE = 0, SCREENSHOT = 1, BACKUP = 2 };
 
 // AUTH's optional last byte
 namespace authflag {
-// A side connection, for a backup: it neither replaces the phone's remote session nor is replaced by it, nobody is
-// told the PC is in use, and only file messages count on it
-enum : uint8_t { SIDE = 1 };
+// SIDE: a side connection, for a backup: it neither replaces the phone's remote session nor is replaced by it, nobody
+// is told the PC is in use, and only file messages count on it.
+// TAKEOVER (host 2.14+): the device takes the PC over from the one controlling it, instead of being turned away with
+// BUSY; that one's session ends with BYE 2.
+enum : uint8_t { SIDE = 1, TAKEOVER = 2 };
+}
+
+// AUTH_RESULT BUSY's end, after its message (host 2.14+): u8 flags str device (the one controlling the PC)
+namespace busyflag {
+enum : uint8_t { TAKEOVER = 1 };  // an AUTH with authflag::TAKEOVER takes the PC over
 }
 
 // STREAM_PAUSE's optional byte (caps::SOUND_PAUSED)
@@ -109,6 +116,7 @@ namespace st {
 enum : uint8_t { OK = 0, UNKNOWN_DEVICE = 1, BAD_TOKEN = 2, BUSY = 3, PAIRING_CLOSED = 4, DENIED = 5, RATE_LIMITED = 6, VERSION = 7, TIMEOUT = 8 };
 }
 
+// BYE: u8 reason str message, then (host 2.14) for REPLACED by another device: str device (the one that took over)
 namespace bye {
 enum : uint8_t { NORMAL = 0, STOPPED_ON_PC = 1, REPLACED = 2, HOST_EXIT = 3, PROTOCOL = 4, TIMEOUT = 5 };
 }
@@ -119,9 +127,10 @@ namespace caps {
 // AUDIO: the PC's sound comes with the stream when the phone asks for it (sflag::AUDIO). SCREENSHOT: msg::SCREENSHOT
 // is understood. PASTE: msg::PASTE is understood. SOUND_PAUSED: STREAM_PAUSE may keep the sound (pauseflag).
 // BACKUP: side connections (authflag::SIDE), BACKUP_CHECK / BACKUP_END and backup files (fkind::BACKUP).
+// TAKEOVER: an AUTH may take the PC over from the device controlling it (authflag::TAKEOVER).
 enum : uint32_t {
   CTRL_ALT_DEL = 1, FILES = 2, CLIPBOARD = 4, SERVICE_MODE = 8, KNOCK = 16, REL_MOUSE = 32, ALL_SCREENS = 64, AUDIO = 128,
-  SCREENSHOT = 256, PASTE = 512, SOUND_PAUSED = 1024, BACKUP = 2048
+  SCREENSHOT = 256, PASTE = 512, SOUND_PAUSED = 1024, BACKUP = 2048, TAKEOVER = 4096
 };
 }
 

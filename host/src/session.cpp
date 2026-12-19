@@ -36,13 +36,14 @@ void Session::Start() {
   Log("session %s: started from %s%s", dev_.name.c_str(), ch_->peer().c_str(), side_ ? " (side connection: backup)" : "");
 }
 
-void Session::Stop(uint8_t byeReason, const std::string& msgText) {
+void Session::Stop(uint8_t byeReason, const std::string& msgText, const std::string& by) {
   if (stopping_.exchange(true)) return;
   Log("session %s: stopping (reason %u: %s)", dev_.name.c_str(), byeReason, msgText.c_str());
   {
     std::lock_guard<std::mutex> lk(qmu_);
     Writer w(msg::BYE);
     w.u8(byeReason).str(msgText);
+    if (!by.empty()) w.str(by);
     hi_.push_back(std::move(w.b));
     au_.clear();
     lo_.clear();

@@ -1,5 +1,6 @@
 package com.desklink.app;
 
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assume.assumeTrue;
 import static org.robolectric.Shadows.shadowOf;
 
@@ -140,6 +141,63 @@ public class TvShots {
         call(a, "openBar");
         settle();
         shoot(a, "tv-bar.png", picture("desk-one.png"));
+    }
+
+    /** The bar in Spanish: the longest labels. */
+    @Test
+    @Config(qualifiers = "es-rAR-w960dp-h540dp-land-television-xhdpi-notouch-dpad")
+    public void barInSpanish() throws Exception {
+        TvSessionActivity a = live();
+        call(a, "setGame", true);
+        call(a, "openBar");
+        settle();
+        shoot(a, "tv-bar-es.png", picture("desk-one.png"));
+    }
+
+    @Test
+    public void barWithGameControls() throws Exception {
+        TvSessionActivity a = live();
+        call(a, "setGame", true);
+        call(a, "openBar");
+        ((View) get(a, "btnGame")).requestFocusFromTouch(); // on: filled, and its focus ring white
+        settle();
+        shoot(a, "tv-bar-game.png", picture("desk-one.png"));
+    }
+
+    @Test
+    public void sessionSettings() throws Exception {
+        TvSessionActivity a = live();
+        call(a, "openSettings");
+        settle();
+        View first = ((View) get(a, "settingsPanel")).findFocus(); // the first setting has the remote's focus
+        assertNotNull(first);
+        first.requestFocusFromTouch(); // (a TV isn't in touch mode: the focus shows)
+        settle();
+        shoot(a, "tv-session-settings.png", picture("desk-one.png"));
+    }
+
+    @Test
+    public void settings() throws Exception {
+        TvSettingsActivity a = Robolectric.buildActivity(TvSettingsActivity.class).setup().get();
+        TvSettings ts = get(a, "settings");
+        ts.firstRow().requestFocusFromTouch();
+        settle();
+        shoot(a, "tv-settings.png", null);
+    }
+
+    /** Another device has the PC: who, and Take over. */
+    @Test
+    public void busy() throws Exception {
+        Intent i = new Intent(ctx, TvSessionActivity.class).putExtra(TvSessionActivity.EXTRA_HOST_ID, HOST_ID);
+        TvSessionActivity a = Robolectric.buildActivity(TvSessionActivity.class, i).setup().get();
+        RemoteSession rs = get(a, "session");
+        set(rs, "otherDevice", "Pixel 8");
+        set(rs, "canTakeOver", true);
+        ((View) get(a, "overlaySecondary")).requestFocusFromTouch();
+        a.onState(RemoteSession.State.FAILED, RemoteSession.FAIL_BUSY, null);
+        ((View) get(a, "overlayPrimary")).requestFocusFromTouch();
+        settle();
+        shoot(a, "tv-busy.png", null);
     }
 
     @Test

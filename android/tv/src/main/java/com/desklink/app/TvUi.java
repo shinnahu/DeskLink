@@ -1,8 +1,12 @@
 package com.desklink.app;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.view.View;
 import android.view.ViewGroup;
@@ -18,16 +22,30 @@ final class TvUi {
 
     static int edgeY(Context c) { return Ui.dp(c, 27); }
 
-    /** A ring in the accent colour while the view has the focus (the remote's arrows move it). */
+    /**
+     * A ring while the view has the focus (the remote's arrows move it): in the accent colour, white on a button
+     * filled with the accent colour (where an accent ring wouldn't show). A button whose fill changes is given its
+     * ring again.
+     */
     static <T extends View> T focusRing(T v, float radiusPx) {
         Context c = v.getContext();
+        int ring = filled(v) ? Color.WHITE : Ui.color(c, R.color.accent);
         StateListDrawable d = new StateListDrawable();
         d.addState(new int[] {android.R.attr.state_focused},
-                Ui.roundedStroke(Color.TRANSPARENT, Ui.color(c, R.color.accent), Ui.dp(c, 3), radiusPx));
+                Ui.roundedStroke(Color.TRANSPARENT, ring, Ui.dp(c, 3), radiusPx));
         d.addState(new int[0], new ColorDrawable(Color.TRANSPARENT));
         v.setForeground(d);
         v.setFocusable(true);
         return v;
+    }
+
+    /** The view's background is filled with the accent colour (Ui.button's primary look). */
+    private static boolean filled(View v) {
+        Drawable d = v.getBackground();
+        if (d instanceof RippleDrawable && ((RippleDrawable) d).getNumberOfLayers() > 0) d = ((RippleDrawable) d).getDrawable(0);
+        if (!(d instanceof GradientDrawable)) return false;
+        ColorStateList fill = ((GradientDrawable) d).getColor();
+        return fill != null && fill.getDefaultColor() == Ui.color(v.getContext(), R.color.accent);
     }
 
     /**

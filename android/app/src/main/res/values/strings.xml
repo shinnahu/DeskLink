@@ -82,9 +82,12 @@
     <string name="away_ready">The PC said it can be reached over mobile data. It may be asleep or off, or your home\'s internet address changed: connect once at home over Wi-Fi to update it.</string>
     <string name="conn_ended_pc">Sharing was stopped on the PC</string>
     <string name="conn_ended_replaced">This PC was opened from another connection</string>
+    <string name="conn_taken_over_by">%1$s took over this PC</string>
     <string name="conn_ended_host_exit">DeskLink Host was closed on the PC</string>
     <string name="conn_disconnected">Disconnected</string>
     <string name="conn_busy">Another device is controlling this PC right now.</string>
+    <string name="conn_busy_by">%1$s is controlling this PC right now.</string>
+    <string name="take_over">Take over</string>
     <string name="conn_unlinked">This phone is no longer linked to %1$s. Forget the PC and pair it again.</string>
     <string name="conn_identity">Security warning: the identity of %1$s changed. If you reinstalled DeskLink Host, forget the PC and pair it again.</string>
     <string name="conn_version">This PC runs a different DeskLink version. Update both apps.</string>

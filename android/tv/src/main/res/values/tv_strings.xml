@@ -13,4 +13,30 @@
     <string name="tv_forget_body">This TV will stop connecting to this PC.</string>
     <string name="tv_conn_unlinked">This TV is no longer linked to %1$s. Forget the PC and pair it again.</string>
     <string name="tv_conn_unreachable_hint">Make sure the PC is on and DeskLink Host is running. Still retrying…</string>
+    <string name="tv_version" translatable="false">DeskLink TV %1$s</string>
+    <string name="tv_settings_remote">Remote</string>
+    <string name="tv_pointer_speed">Pointer speed</string>
+    <string name="tv_momentum">Momentum</string>
+    <string name="tv_off">Off</string>
+    <string name="tv_on">On</string>
+    <string name="tv_game_controls">Game controls</string>
+    <string name="tv_btn_up">Up</string>
+    <string name="tv_btn_down">Down</string>
+    <string name="tv_btn_left">Left</string>
+    <string name="tv_btn_right">Right</string>
+    <string name="tv_btn_ok">OK</string>
+    <string name="tv_pc_sound">The PC\'s sound</string>
+    <string name="tv_act_key">%1$s key</string>
+    <string name="tv_act_space">Space</string>
+    <string name="tv_act_enter">Enter</string>
+    <string name="tv_act_shift">Shift</string>
+    <string name="tv_act_ctrl">Ctrl</string>
+    <string name="tv_act_tab">Tab</string>
+    <string name="tv_act_esc">Esc</string>
+    <string name="tv_act_left_click">Left click</string>
+    <string name="tv_act_right_click">Right click</string>
+    <string name="tv_act_turn_left">Turn left</string>
+    <string name="tv_act_turn_right">Turn right</string>
+    <string name="tv_act_look_up">Look up</string>
+    <string name="tv_act_look_down">Look down</string>
 </resources>

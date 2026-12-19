@@ -77,9 +77,12 @@
     <string name="away_ready">La PC dijo que se puede llegar con datos móviles. Puede estar suspendida o apagada, o cambió la dirección de internet de tu casa: conectate una vez en casa por Wi-Fi para actualizarla.</string>
     <string name="conn_ended_pc">Se dejó de compartir desde la PC</string>
     <string name="conn_ended_replaced">Esta PC se abrió desde otra conexión</string>
+    <string name="conn_taken_over_by">%1$s tomó el control de esta PC</string>
     <string name="conn_ended_host_exit">Se cerró DeskLink Host en la PC</string>
     <string name="conn_disconnected">Desconectado</string>
     <string name="conn_busy">Otro dispositivo está controlando esta PC en este momento.</string>
+    <string name="conn_busy_by">%1$s está controlando esta PC en este momento.</string>
+    <string name="take_over">Tomar el control</string>
     <string name="conn_unlinked">Este teléfono ya no está vinculado a %1$s. Olvidá la PC y vinculala de nuevo.</string>
     <string name="conn_identity">Alerta de seguridad: cambió la identidad de %1$s. Si reinstalaste DeskLink Host, olvidá la PC y vinculala de nuevo.</string>
     <string name="conn_version">Esta PC usa otra versión de DeskLink. Actualizá las dos apps.</string>

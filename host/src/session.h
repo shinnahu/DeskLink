@@ -24,7 +24,8 @@ class Session : public StreamSink, public std::enable_shared_from_this<Session> 
   uint64_t lastRecvMs() const { return lastRecv_; }
 
   void Start();
-  void Stop(uint8_t byeReason, const std::string& msg);
+  // by: for bye::REPLACED by another device, its name (sent after the message; host 2.14)
+  void Stop(uint8_t byeReason, const std::string& msg, const std::string& by = "");
 
   void SendControl(Bytes&& m);
   bool SendBulk(Bytes&& m);  // blocks while the bulk queue is full; false once the session stops

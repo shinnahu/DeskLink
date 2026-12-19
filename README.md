@@ -4,12 +4,12 @@ A lightweight remote desktop made of small programs, with no browser, no Chrome,
 
 | part | file | size |
 |---|---|---|
-| Windows host (your PC) | `dist/DeskLinkHost.exe` | 775 KB (version 2.13), no install required to try |
-| Android app (your phone) | `dist/DeskLink.apk` | 213 KB (version 2.17) |
-| TV app (Google TV, Android TV) | `dist/DeskLink-TV.apk` | 91 KB (version 1.0) |
+| Windows host (your PC) | `dist/DeskLinkHost.exe` | 777 KB (version 2.14), no install required to try |
+| Android app (your phone) | `dist/DeskLink.apk` | 216 KB (version 2.18) |
+| TV app (Google TV, Android TV) | `dist/DeskLink-TV.apk` | 105 KB (version 1.1) |
 
 On GitHub, the three files are attached to the latest release (*Releases*, on the right of the repository page) rather than
-kept in the code; older releases are removed.
+kept in the code.
 
 ## Preview
 
@@ -32,11 +32,19 @@ On a TV (DeskLink TV, section 5), drawn the same way at a 1080p TV's size. The b
 
 | Your PCs | Add a PC | The code to compare |
 |---|---|---|
-| <img src="docs/tv-pcs.png" alt="DeskLink TV: the list of PCs, OFFICE-PC online and STUDIO-PC offline, and Add a PC" width="280"> | <img src="docs/tv-add.png" alt="DeskLink TV: Add a PC, with the PCs found on the network and a field for an address" width="280"> | <img src="docs/tv-pairing.png" alt="DeskLink TV: the 6-digit code to compare with the PC's" width="280"> |
+| <img src="docs/tv-pcs.png" alt="DeskLink TV: the list of PCs, OFFICE-PC online and STUDIO-PC offline, Add a PC and Settings" width="280"> | <img src="docs/tv-add.png" alt="DeskLink TV: Add a PC, with the PCs found on the network and a field for an address" width="280"> | <img src="docs/tv-pairing.png" alt="DeskLink TV: the 6-digit code to compare with the PC's" width="280"> |
 
 | Connecting | Connected | The bar (Back on the remote) |
 |---|---|---|
-| <img src="docs/tv-connecting.png" alt="DeskLink TV: connecting to OFFICE-PC, with Cancel" width="280"> | <img src="docs/tv-session.png" alt="DeskLink TV: the PC's screen on the TV, with the PC's pointer and the small tab at the top" width="280"> | <img src="docs/tv-bar.png" alt="DeskLink TV: the bar with Keyboard, Next screen and Disconnect" width="280"> |
+| <img src="docs/tv-connecting.png" alt="DeskLink TV: connecting to OFFICE-PC, with Cancel" width="280"> | <img src="docs/tv-session.png" alt="DeskLink TV: the PC's screen on the TV, with the PC's pointer and the small tab at the top" width="280"> | <img src="docs/tv-bar.png" alt="DeskLink TV: the bar, with the PC's name above Keyboard, Game controls, Next screen, Settings, Disconnect and Hide" width="280"> |
+
+| Game controls on | Settings | Settings, from the bar |
+|---|---|---|
+| <img src="docs/tv-bar-game.png" alt="DeskLink TV: the bar with Game controls on" width="280"> | <img src="docs/tv-settings.png" alt="DeskLink TV's settings: pointer speed, momentum, and what the remote's buttons do with the game controls on" width="280"> | <img src="docs/tv-session-settings.png" alt="The same settings beside the PC's screen" width="280"> |
+
+| Another device has the PC |
+|---|
+| <img src="docs/tv-busy.png" alt="DeskLink TV: Pixel 8 is controlling this PC right now, with Close and Take over" width="280"> |
 
 Linking a phone, on the PC: DeskLink waits for the phone, shows the code to compare, and the phone is linked.
 
@@ -124,6 +132,11 @@ default (Settings → *Sound* → *Play the PC's sound*) and needs DeskLink 2.7 
 stops while DeskLink is in the background, and after a second of quiet nothing is sent, so a silent PC costs no data
 (about 1 MB a minute while sound plays). If the PC's only speakers are its monitor's and the monitor is off, the PC has
 no sound output, and the sound comes once there is one (headphones plugged in, say).
+The sound plays a little after it comes: 150 ms at first. When some of it is held up on the way, that wait grows to
+the longest hold-up plus 60 ms (at most 0.7 s), so the same hold-up doesn't cut it again; it comes down by a quarter
+when the PC goes quiet after 3 minutes with nothing held up. If the sound runs out anyway, it waits that long again
+before it plays on, instead of playing in bits. While a session is on screen, the phone asks Android for low-latency
+Wi-Fi (2.18).
 
 **Bottom-right buttons** (always there, never hidden with the toolbar):
 
@@ -382,21 +395,35 @@ installs next to the phone app and doesn't change it. The PC side is the same De
 
 **Using it**
 * A keyboard with a touchpad (the small wireless kind with a USB dongle): the touchpad moves the PC's pointer, and its
-  clicks, right clicks and scrolling go to the PC. The keys type on the PC; play/pause, next and previous go to the PC
-  as its media keys; the volume keys set the TV's volume. A mouse works the same way.
+  clicks, right clicks and scrolling go to the PC. The keys are the PC's keys, held down as long as you hold them (in
+  a game, W walks), and the TV's on-screen keyboard doesn't come up for them. Play/pause, next and previous go to the
+  PC as its media keys; the volume keys set the TV's volume. A mouse works the same way.
 * The TV's remote: the arrows move the PC's pointer (slowly at first, faster the longer you hold them), OK clicks,
-  holding OK right-clicks, and holding OK while you press an arrow drags.
+  holding OK right-clicks, and holding OK while you press an arrow drags. While a game hides the PC's pointer, the
+  arrows turn its camera.
+* **Game controls**, for a remote with only arrows, OK and Back: each of those buttons becomes a key, a mouse button or
+  a turn of the camera, held as long as you hold the button. At first Up is W (walk forward), Down is S, Left and Right
+  turn the camera, and OK is the left mouse button, as in a first-person game. Back still opens the bar, where *Game
+  controls* turns them off again.
 * **Back** on the remote opens DeskLink's bar at the top: *Keyboard* (the TV's on-screen keyboard, for typing on the
-  PC), *Next screen* (when the PC has more than one), *Disconnect*. Back closes it again. With a mouse, the small tab at
-  the top opens it.
+  PC), *Game controls*, *Next screen* (when the PC has more than one), the gear (Settings), *Disconnect*, and the
+  arrow that hides the bar. Back closes it again. With a mouse, the small tab at the top opens it.
+* **Settings** (in the list of PCs, and the gear in the bar): *Pointer speed* (1 to 9; 5 is 1.0's speed), *Momentum*
+  (off to 9: how far the pointer carries on after you let go of an arrow; off at first; 1.0 had none), what each button
+  does with the game controls on (W, A, S, D, the arrow keys, Space, Enter, E, F, Q, R, Shift, Ctrl, Tab, Esc, a left
+  or right click, turn left or right, look up or down), *Camera speed* (how fast those turns go), and *The PC's
+  sound*. They're kept on the TV; the phone keeps its own.
 * The PC's sound plays on the TV.
-* Files, the clipboard, screenshots, Gaming mode and the settings are the phone app's; the TV app doesn't have them.
+* When a phone or another TV is using the PC, the TV says which one, and **Take over** takes the PC from it (PC 2.14).
+* Files, the clipboard, screenshots and Gaming mode are the phone app's; the TV app doesn't have them.
 
 ## Family use
 
 Each person runs `DeskLinkHost.exe` on their own PC and pairs their own phone. A PC accepts only phones that someone
 approved **on that PC** by clicking Allow, so sharing a Wi‑Fi network doesn't let anyone control another person's PC. A phone can
-link several PCs, and a PC can link several phones. One phone controls a PC at a time; the others see *in use by …*.
+link several PCs, and a PC can link several phones. One phone or TV controls a PC at a time. With PC 2.14, phone 2.18
+and TV 1.1, the others see which one, and *Take over* takes the PC from it; the one that loses it says who took it and
+doesn't take it back by itself. Older versions only say the PC is in use.
 To unlink a phone, open the tray icon on the PC → **Linked phones** → click the phone.
 
 ## Security, in short
@@ -677,6 +704,57 @@ Checked on this PC:
 * DeskLink TV 1.0, on this PC only: its input (a mouse and a touchpad, a keyboard, the remote; 19 unit tests) and
   its screens, drawn by its own code at a TV's size.
 
+Version 2.18 (phone), 1.1 (TV) and 2.14 (PC) follow the first tries of DeskLink TV 1.0, on two TVs on 2026-12-18.
+* **The sound on an Android 11 TV.** The PC's log of that evening: the TV that paired as *Hisense MotorolaTV
+  (Android 11)* said twice that its audio output "takes the sound but doesn't play it"; the one that paired as *Google
+  Chromecast (Android 14)* didn't. In Android 11's own code (AOSP, tag android-11.0.0_r48, read on 2026-12-19), an
+  app's streaming track starts once it holds as much as its buffer size (`Track::isReady`; `createTrack_l` passes
+  SIZE_MAX as the frames it needs to be ready); from Android 12 (android-12.0.0_r34), once it holds its start
+  threshold, when that's smaller. Phone 2.17 and TV 1.0 set the track's buffer size to 160 ms, started it with 60 ms
+  in it, and from then on wrote to it only while less than 140 ms was waiting. Now, before each start, the track's
+  buffer size is set to the wait (150 ms at first). Before Android 12 the track is then filled to the buffer size it
+  reports back; from Android 12 it's filled to the wait, and its start threshold is set to that. The track's buffer is
+  300 ms (it was 250 ms; both unless Android's minimum is more), so an output that doesn't take a smaller buffer size
+  starts once that's full.
+* **The music cutting off.** What cut it isn't known: 2.17 wrote nothing to the PC's log about gaps in its sound. It
+  played once 60 ms was waiting (from Android 12) and dropped what came while 140 ms was waiting. Now the sound waits
+  as *Sound* in section 3 says. While a session is on screen, the app holds Android's Wi-Fi lock for low latency (from
+  Android 10; for high performance before). Once a minute while sound comes, the phone and the TV write a line to the
+  PC's log: how many frames came, how many were held up on the way and the longest hold-up, how often the sound ran
+  out because of one, how much was skipped, the output's underruns, and how long the sound waits.
+* **A keyboard's keys on the TV.** 1.1 takes them before the TV's on-screen keyboard sees them, and holds each one
+  down on the PC as long as it's held. 1.0 sent them through the view the on-screen keyboard types into, as the phone
+  app does.
+* **Games with a remote that has only arrows, OK and Back:** *Game controls* in the TV's bar, and the TV's own
+  *Settings* (pointer speed, momentum, what each button does in a game, camera speed; section 5). The bar has the PC's
+  name on a line of its own above the buttons, and a button filled with blue has a white focus ring.
+* **Taking over.** A phone or TV turned away because another device is using the PC is told which one, and can take
+  the PC (*Take over*). The one that loses it says who took it and doesn't reconnect by itself, also when it was in the
+  background with *Stay connected in the background*. It needs PC 2.14: the PC names the device in its busy answer,
+  takes `AUTH`'s new TAKEOVER flag, and tells the device it ends who took over. See [PROTOCOL.md](PROTOCOL.md).
+
+Checked on this PC:
+* the sound, with a pretend PC, network and output that starts as Android 11's or Android 12's does (`PlayoutTest`,
+  11 tests): it started within 210 ms of the first frame (within 360 ms on an output that doesn't take a smaller
+  buffer size) and didn't run out in a 3 s run; a 110 ms hold-up didn't cut it; a 400 ms one cut it once, and the
+  same again didn't; a PC clock 2% fast was skipped, not piled up, over 30 s; after 3 minutes with nothing held up,
+  the wait came down by a quarter when the PC went quiet, not while it played; an output that never plays got a new
+  track. The app's own player, with a stand-in decoder and Robolectric's sound output (which keeps its buffer size),
+  played what it was given (`AudioPlayerTest`).
+* the TV's input (`TvInputTest`, 30 tests, 11 new): a key held on the keyboard is held on the PC, a keyboard's keys
+  are taken before the on-screen keyboard sees them, punctuation is typed as printed on the key, pointer speed,
+  momentum, the arrows turning a game's camera, the game controls' keys and turns (two buttons on one key, switched
+  off while held).
+* taking over, with the test client (`host/tools/testclient.mjs`, now 41 checks: the device turned away is told who
+  has the PC and that it can be taken; taking it; the other told who took it), and with the phone app's own session
+  screen against a test build of PC 2.14 over 127.0.0.1, with a second paired device standing in for a TV
+  (`TakeOverLiveTest`, 2 tests): the busy screen named the TV and offered *Take over*; the phone took the PC, and the
+  TV was told the phone took it; the TV took it back, the phone said *Living room TV took over this PC* and didn't
+  reconnect in 4 s; a plain reconnect was turned away, and *Take over* took it again. With *Stay connected* on and
+  the app in the background, a take-over ended the session and its background service with no reconnect, and back in
+  front the screen said who took it.
+* the TV's new screens, drawn by its own code at a TV's size (above).
+
 Not yet verified:
 * the installed-service features (lock screen, UAC, Ctrl+Alt+Del);
 * a long session on the virtual screen from the phone, and a virtual screen taken away while it's the only screen
@@ -708,7 +786,10 @@ Not yet verified:
   address from last time when the search finds nothing (the test build never looks for the real router); whether
   Windows' own signals for waking up and for a network change reach the installed service (the test only simulated
   them); and the PC that couldn't be reached, reached over mobile data.
-* DeskLink TV 1.0 on a real TV: installing it, the remote, a keyboard with a touchpad, the picture and the sound.
+* DeskLink TV 1.1, phone 2.18 and PC 2.14 on the real devices: the sound on the Android 11 TV; whether the music
+  still cuts off (the PC's log now has a line a minute about it); held keys and the on-screen keyboard with the
+  Bluetooth keyboard; the game controls in a real game; pointer speed and momentum with a real remote; taking over
+  between the phone and a TV through the installed PC.
 
 ## Build from source
 

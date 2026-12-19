@@ -21,14 +21,16 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The PC's sound: AAC frames from the network (AUDIO_DATA), decoded by MediaCodec on a thread of its own and played
- * through an AudioTrack as media, so the phone's volume keys set it. It stays close to live: playing starts once
- * PRIME_MS is waiting, the track holds BUFFER_MS at most (what doesn't fit is dropped), and past DRIFT_MS a chunk is
- * skipped. When nothing comes for IDLE_MS (the PC went quiet) it pauses, and the next sound primes again.
+ * through an AudioTrack as media, so the volume keys set it. How long sound waits before it plays, and what happens
+ * when frames come late, is Playout's. Frames held up on the way are told apart here ({@link #feed}): the PC sends one
+ * every 21 ms; held-up ones come as a gap, then several at once. (A quiet PC sends nothing for a while too, but then
+ * its sound comes at its pace.)
  */
 final class AudioPlayer {
     private static final String TAG = "DeskLinkAudio";
-    private static final int PRIME_MS = 60, DRIFT_MS = 140, BUFFER_MS = 160, CAPACITY_MS = 250, IDLE_MS = 300;
-    private static final int MAX_QUEUE = 25; // AAC frames (about half a second) waiting for the decoder; older ones go
+    private static final int GAP_MS = 80;                     // none for this long is a gap
+    private static final int BURST_FRAMES = 4, BURST_MS = 40; // then this many in this time: they were held up
+    private static final int MAX_QUEUE = 64;                  // AAC frames (1.4 s) waiting for the decoder; older go
 
     private final Object lock = new Object();
     private final ArrayDeque<byte[]> queue = new ArrayDeque<>();
@@ -36,11 +38,19 @@ final class AudioPlayer {
     private Thread thread;
     private volatile boolean running;
 
-    // what it's doing, for the stats line: frames from the PC, decoded, and sound waiting in the track
+    // frames held up on the way (network thread, under lock)
+    private final HeldUp heldUp = new HeldUp();
+    private int heldUpMs;
+
+    // what it's doing, for the stats line: frames from the PC, decoded
     private final AtomicLong got = new AtomicLong(), decoded = new AtomicLong();
     private volatile String what = "";
-    private volatile int waitingMs = -1; // -1: not playing
-    private volatile String problem;     // a failure to report once (takeProblem): it goes to the PC's log
+    private volatile Playout playout;
+    private volatile String problem; // a failure to report once (takeProblem): it goes to the PC's log
+
+    // the last minute, for the PC's log (under lock)
+    private long reportAt, minuteFrames, minuteSkipped;
+    private int minuteLate, minuteLongest, minuteCuts, minuteUnderruns, minuteRate;
 
     /** A new AUDIO_FORMAT (network thread): starts playing it, or starts over with it. */
     void start(Messages.AudioFormat f) {
@@ -49,6 +59,7 @@ final class AudioPlayer {
             queue.clear();
             got.set(0);
             decoded.set(0);
+            heldUp.reset();
             what = "starting";
             if (thread == null) {
                 running = true;
@@ -62,13 +73,47 @@ final class AudioPlayer {
     /** One AAC frame (network thread). */
     void feed(byte[] data, int off, int len) {
         byte[] b = Arrays.copyOfRange(data, off, off + len);
+        long now = SystemClock.uptimeMillis();
         synchronized (lock) {
             if (thread == null) return;
             got.incrementAndGet();
+            minuteFrames++;
+            int ms = heldUp.frame(now);
+            if (ms > 0) {
+                heldUpMs = Math.max(heldUpMs, ms);
+                minuteLate++;
+                minuteLongest = Math.max(minuteLongest, ms);
+            }
             while (queue.size() >= MAX_QUEUE) queue.pollFirst();
             queue.addLast(b);
             lock.notifyAll();
         }
+    }
+
+    /**
+     * Tells frames held up on the way from a PC that went quiet: the PC sends a frame every 21 ms; held-up ones come
+     * as a gap, then several at once. A quiet PC sends nothing for a while too, but then its sound comes at its pace.
+     */
+    static final class HeldUp {
+        private long last, gapStart, resumeAt;
+        private int resumed;
+
+        /** A frame came at now (ms); returns how long the ones it came with were held up, once it's sure; else 0. */
+        int frame(long now) {
+            int ms = 0;
+            if (last != 0 && now - last >= GAP_MS) {
+                gapStart = last;
+                resumeAt = now;
+                resumed = 1;
+            } else if (resumeAt != 0) {
+                if (now - resumeAt > BURST_MS) resumeAt = 0;
+                else if (++resumed == BURST_FRAMES) ms = (int) (resumeAt - gapStart);
+            }
+            last = now;
+            return ms;
+        }
+
+        void reset() { last = resumeAt = 0; }
     }
 
     boolean started() { return thread != null; }
@@ -76,9 +121,10 @@ final class AudioPlayer {
     /** One line for the stats: empty while it isn't playing anything. */
     String describe() {
         if (thread == null) return "";
-        int w = waitingMs;
+        Playout p = playout;
+        int w = p != null ? p.waitingMs() : -1;
         return String.format(Locale.US, "sound %s · got %d · decoded %d · %s", what, got.get(), decoded.get(),
-                w < 0 ? "not playing" : w + " ms waiting");
+                w < 0 ? "not playing" : w + " ms waiting" + " (target " + p.targetMs() + ")");
     }
 
     /** A failure to report, once, for the PC's log (main thread). */
@@ -86,6 +132,28 @@ final class AudioPlayer {
         String p = problem;
         problem = null;
         return p;
+    }
+
+    /** Once a minute while the PC's sound comes: how it went, for the PC's log (main thread). Else null. */
+    String takeReport() {
+        long now = SystemClock.uptimeMillis();
+        synchronized (lock) {
+            if (reportAt == 0) reportAt = now;
+            if (now - reportAt < 60_000) return null;
+            reportAt = now;
+            String r = null;
+            if (minuteFrames > 0) {
+                Playout p = playout;
+                long skippedMs = minuteRate > 0 ? minuteSkipped * 1000 / minuteRate : 0;
+                r = String.format(Locale.US, "Sound, last minute: %d frames; %d held up on the way (longest %d ms); "
+                                + "ran out %d times because of it; %d ms skipped; %d underruns; waits %d ms",
+                        minuteFrames, minuteLate, minuteLongest, minuteCuts, skippedMs, minuteUnderruns,
+                        p != null ? p.targetMs() : Playout.learnedMs);
+            }
+            minuteFrames = minuteSkipped = 0;
+            minuteLate = minuteLongest = minuteCuts = minuteUnderruns = 0;
+            return r;
+        }
     }
 
     /** Stops, and lets go of the decoder and the track (any thread). */
@@ -112,36 +180,38 @@ final class AudioPlayer {
         try {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
         } catch (RuntimeException ignored) {
-            // some phones refuse it: it plays at the normal priority
+            // some devices refuse it: it plays at the normal priority
         }
         MediaCodec codec = null;
         AudioTrack track = null;
+        Playout p = null;
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         int rate = 0, channels = 0;
-        long written = 0, lastFrameAt = 0; // frames written to the track since it last started
         long pts = 0; // the decoder's input times, 1024 samples apart
-        boolean playing = false;
-        long lastHead = -1, headMovedAt = 0; // a track that "plays" but takes nothing is said once
+        long trackFailedAt = -10_000;
         boolean stuckSaid = false;
         try {
             while (running) {
                 Messages.AudioFormat f;
                 byte[] frame;
+                int late;
                 synchronized (lock) {
-                    if (running && format == null && queue.isEmpty()) lock.wait(20);
+                    if (running && format == null && queue.isEmpty()) lock.wait(p != null && p.playing() ? 10 : 20);
                     if (!running) break;
                     f = format;
                     format = null;
                     frame = queue.pollFirst();
+                    late = heldUpMs;
+                    heldUpMs = 0;
                 }
+                long now = SystemClock.uptimeMillis();
                 if (f != null) { // starts over with the new format
                     release(codec, track);
                     codec = null;
                     track = null;
-                    written = 0;
+                    p = null;
+                    playout = null;
                     pts = 0;
-                    playing = false;
-                    waitingMs = -1;
                     if (f.codec == Protocol.AUDIO_CODEC_AAC_LC && f.sampleRate > 0 && f.channels > 0) {
                         rate = f.sampleRate;
                         channels = f.channels;
@@ -151,16 +221,15 @@ final class AudioPlayer {
                         } catch (IOException | RuntimeException e) {
                             Log.w(TAG, "no AAC decoder", e);
                             what = "no AAC decoder";
-                            problem = "Sound: this phone's AAC decoder didn't start (" + e + ")";
+                            problem = "Sound: this device's AAC decoder didn't start (" + e + ")";
                         }
                     } else {
                         what = "codec " + f.codec + " not played";
                     }
                 }
-                long now = SystemClock.uptimeMillis();
+                if (late > 0 && p != null) p.late(late, now);
                 if (codec == null) continue; // frames without a usable format go
                 if (frame != null) {
-                    lastFrameAt = now;
                     int in = codec.dequeueInputBuffer(10_000);
                     if (in >= 0) {
                         ByteBuffer b = codec.getInputBuffer(in);
@@ -174,7 +243,7 @@ final class AudioPlayer {
                         }
                     }
                 }
-                for (;;) {
+                for (;;) { // what's decoded goes to the playout
                     int out = codec.dequeueOutputBuffer(info, 0);
                     if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         MediaFormat of = codec.getOutputFormat();
@@ -182,52 +251,64 @@ final class AudioPlayer {
                         channels = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
                         release(null, track);
                         track = null;
+                        p = null;
+                        playout = null;
                         continue;
                     }
                     if (out < 0) break;
-                    if (info.size > 0 && rate > 0 && channels > 0) {
+                    ByteBuffer ob = info.size > 0 ? codec.getOutputBuffer(out) : null;
+                    if (ob != null && rate > 0 && channels > 0) {
                         decoded.incrementAndGet();
-                        if (track == null) {
-                            track = newTrack(rate, channels);
-                            written = 0;
-                            playing = false;
+                        if (p == null) {
+                            p = new Playout(rate, channels, Build.VERSION.SDK_INT >= 31, now);
+                            playout = p;
                         }
-                        long waiting = written - (track.getPlaybackHeadPosition() & 0xFFFFFFFFL);
-                        if (!playing || waiting * 1000 < (long) DRIFT_MS * rate) { // past DRIFT_MS: this chunk is skipped
-                            ByteBuffer ob = codec.getOutputBuffer(out);
-                            if (ob != null) {
-                                ob.position(info.offset);
-                                ob.limit(info.offset + info.size);
-                                int n = track.write(ob, info.size, AudioTrack.WRITE_NON_BLOCKING);
-                                if (n > 0) written += n / (2 * channels);
-                            }
-                        }
-                        long head = track.getPlaybackHeadPosition() & 0xFFFFFFFFL;
-                        waiting = written - head;
-                        if (!playing && waiting * 1000 >= (long) PRIME_MS * rate) {
-                            track.play();
-                            playing = true;
-                            lastHead = -1;
-                            headMovedAt = now;
-                        }
-                        waitingMs = playing ? (int) (waiting * 1000 / rate) : -1;
-                        if (playing && head != lastHead) {
-                            lastHead = head;
-                            headMovedAt = now;
-                        } else if (playing && !stuckSaid && now - headMovedAt > 2000) {
-                            stuckSaid = true;
-                            what = "output not playing";
-                            problem = "Sound: the phone's audio output takes the sound but doesn't play it";
-                        }
+                        byte[] chunk = new byte[info.size];
+                        ob.clear();
+                        ob.position(info.offset);
+                        ob.limit(info.offset + info.size);
+                        ob.get(chunk);
+                        p.add(chunk, now);
                     }
                     codec.releaseOutputBuffer(out, false);
                 }
-                if (playing && track != null && now - lastFrameAt > IDLE_MS) { // the PC went quiet
-                    track.pause();
-                    track.flush();
-                    written = 0;
-                    playing = false;
-                    waitingMs = -1;
+                if (p == null) continue;
+                if (track == null && p.pcmFrames() > 0 && now - trackFailedAt >= 1000) {
+                    try {
+                        track = newTrack(rate, channels);
+                        p.setOut(new TrackOut(track));
+                    } catch (RuntimeException e) {
+                        Log.w(TAG, "no audio track", e);
+                        trackFailedAt = now;
+                        problem = "Sound: this device's audio output didn't take a track (" + e + ")";
+                    }
+                }
+                int r = p.step(now);
+                if (r != Playout.OK) { // the track is gone, or takes the sound but doesn't play it: a new one
+                    if (r == Playout.STUCK && !stuckSaid) {
+                        stuckSaid = true;
+                        what += " · output not playing";
+                        problem = "Sound: this device's audio output takes the sound but doesn't play it";
+                    }
+                    release(null, track);
+                    track = null;
+                    p.setOut(null);
+                    trackFailedAt = now;
+                }
+                if (p.playing() && stuckSaid) {
+                    stuckSaid = false;
+                    what = what.replace(" · output not playing", "");
+                }
+                long[] c = p.takeCounts();
+                if (c[0] != 0 || c[1] != 0 || c[2] != 0) {
+                    synchronized (lock) {
+                        minuteSkipped += c[0];
+                        minuteCuts += (int) c[1];
+                        minuteUnderruns += (int) c[2];
+                    }
+                }
+                synchronized (lock) {
+                    minuteRate = rate;
                 }
             }
         } catch (InterruptedException e) {
@@ -239,6 +320,42 @@ final class AudioPlayer {
         } finally {
             release(codec, track);
         }
+    }
+
+    /** An AudioTrack as Playout uses it. */
+    private static final class TrackOut implements Playout.Out {
+        private final AudioTrack t;
+
+        TrackOut(AudioTrack t) { this.t = t; }
+
+        @Override public int write(byte[] b, int off, int len) { return t.write(b, off, len, AudioTrack.WRITE_NON_BLOCKING); }
+        @Override public void play() { t.play(); }
+        @Override public void pause() { t.pause(); }
+        @Override public void flush() { t.flush(); }
+
+        @Override
+        public int setBufferSize(int frames) {
+            try {
+                int got = t.setBufferSizeInFrames(Math.max(1, frames));
+                if (got > 0) return got;
+            } catch (RuntimeException e) {
+                Log.w(TAG, "buffer size not taken", e);
+            }
+            return t.getBufferSizeInFrames();
+        }
+
+        @Override
+        public void setStartThreshold(int frames) {
+            if (Build.VERSION.SDK_INT < 31) return;
+            try {
+                t.setStartThresholdInFrames(frames);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "start threshold not taken", e);
+            }
+        }
+
+        @Override public long head() { return t.getPlaybackHeadPosition(); }
+        @Override public int underruns() { return t.getUnderrunCount(); }
     }
 
     private static MediaCodec newDecoder(Messages.AudioFormat f) throws IOException {
@@ -259,7 +376,7 @@ final class AudioPlayer {
     private static AudioTrack newTrack(int rate, int channels) {
         int mask = channels == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO;
         int min = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT);
-        int bytes = Math.max(min, rate * channels * 2 * CAPACITY_MS / 1000);
+        int bytes = Math.max(min, rate * channels * 2 * Playout.TRACK_MS / 1000);
         AudioTrack t = new AudioTrack.Builder()
                 .setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -273,14 +390,9 @@ final class AudioPlayer {
                 .setBufferSizeInBytes(bytes) // (not "low latency": that may shrink it, and what doesn't fit is dropped)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build();
-        // A streaming track starts only once its buffer holds the start threshold, which is the whole buffer unless
-        // set: kept under DRIFT_MS, a full-size buffer never filled and nothing played. So the buffer in use is
-        // BUFFER_MS, and from Android 12 playing starts at PRIME_MS (before that, once BUFFER_MS is waiting).
-        try {
-            t.setBufferSizeInFrames(rate * BUFFER_MS / 1000);
-            if (Build.VERSION.SDK_INT >= 31) t.setStartThresholdInFrames(rate * PRIME_MS / 1000);
-        } catch (RuntimeException e) {
-            Log.w(TAG, "buffer size / start threshold not taken", e);
+        if (t.getState() != AudioTrack.STATE_INITIALIZED) {
+            t.release();
+            throw new IllegalStateException("track not initialized");
         }
         return t;
     }

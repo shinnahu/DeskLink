@@ -109,12 +109,15 @@ DeskLinkHostTest.exe --data %TEMP%\dl --bind 127.0.0.1 --port 47910 --no-ui --au
 :: (only for a host started with --no-inject, which logs keys instead of typing them) a PASTE and a TEXT with a line break are sent and their keys checked
 set HOST_LOG=%TEMP%\dl\host.log
 set HOST_NO_INJECT=1
-node tools\testclient.mjs 127.0.0.1 47910 %TEMP%\work                :: 38 end-to-end protocol checks (sound and a
+node tools\testclient.mjs 127.0.0.1 47910 %TEMP%\work                :: 41 end-to-end protocol checks (sound and a
                                                                      :: screenshot too, kept as shot.png in the work folder;
                                                                      :: a backup on a side connection, files under %TEMP%\dl\backup;
-                                                                     :: a quiet tone plays for 4 s: the sound kept while paused)
+                                                                     :: a quiet tone plays for 4 s: the sound kept while paused;
+                                                                     :: a device taking the PC over from another)
 :: meanwhile, from android\: the phone app's backup service and session screen against that host (4 checks)
 gradlew :app:testDebugUnitTest --tests com.desklink.app.BackupAndStayLiveTest -Phost=127.0.0.1:47910 -Phostdata=%TEMP%\dl
+:: and the phone and a stand-in TV taking the PC from each other (2 checks)
+gradlew :app:testDebugUnitTest --tests com.desklink.app.TakeOverLiveTest -Phost=127.0.0.1:47910
 ```
 
 `--data` keeps test identities, logs and received files out of the real profile.

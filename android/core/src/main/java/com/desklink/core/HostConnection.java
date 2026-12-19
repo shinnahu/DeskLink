@@ -70,14 +70,21 @@ public final class HostConnection implements Closeable {
         public final Throwable error;
         public final boolean local;
         public final boolean timeout;
+        /** BYE_REPLACED by another device: its name, as the PC names it (host 2.14+; otherwise ""). */
+        public final String by;
 
         CloseInfo(boolean byPeer, int byeReason, String message, Throwable error, boolean local, boolean timeout) {
+            this(byPeer, byeReason, message, error, local, timeout, "");
+        }
+
+        CloseInfo(boolean byPeer, int byeReason, String message, Throwable error, boolean local, boolean timeout, String by) {
             this.byPeer = byPeer;
             this.byeReason = byeReason;
             this.message = message == null ? "" : message;
             this.error = error;
             this.local = local;
             this.timeout = timeout;
+            this.by = by == null ? "" : by;
         }
 
         @Override
@@ -165,7 +172,7 @@ public final class HostConnection implements Closeable {
         return authenticate(ch, host, deviceName, 0);
     }
 
-    /** authFlags: AUTH's last byte ({@link Protocol#AUTH_SIDE}), left out when 0 (as before 2.17). */
+    /** authFlags: AUTH's last byte ({@link Protocol#AUTH_SIDE}, {@link Protocol#AUTH_TAKEOVER}), left out when 0 (as before 2.17). */
     public static HostInfo authenticate(SecureChannel ch, PairedHost host, String deviceName, int authFlags) throws IOException {
         ch.setReadTimeout(15000);
         ByteWriter w = new ByteWriter(96).u8(Protocol.AUTH).bytes(fixed(host.deviceId, 16)).bytes(fixed(host.token, 32))
@@ -176,6 +183,11 @@ public final class HostConnection implements Closeable {
         ByteReader r = new ByteReader(m, 1, m.length - 1);
         int status = r.u8();
         String msg = r.remaining() >= 2 ? r.str() : "";
+        if (status == Protocol.ST_BUSY && r.remaining() >= 1) { // host 2.14+: whether it can be taken over, and from whom
+            int flags = r.u8();
+            String who = r.remaining() >= 2 ? r.str() : "";
+            throw new AuthException(status, msg, (flags & Protocol.BUSY_TAKEOVER) != 0, who);
+        }
         if (status != Protocol.ST_OK) throw new AuthException(status, msg);
         m = expect(ch, Protocol.HOST_INFO);
         return HostInfo.parse(new ByteReader(m, 1, m.length - 1));
@@ -395,7 +407,8 @@ public final class HostConnection implements Closeable {
             case Protocol.BYE: {
                 int reason = r.remaining() >= 1 ? r.u8() : 0;
                 String msg = r.remaining() >= 2 ? r.str() : "";
-                finish(new CloseInfo(true, reason, msg, null, false, false));
+                String by = r.remaining() >= 2 ? r.str() : ""; // host 2.14+: who took the PC over
+                finish(new CloseInfo(true, reason, msg, null, false, false, by));
                 break;
             }
             default:

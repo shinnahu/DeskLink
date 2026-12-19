@@ -113,10 +113,18 @@ public final class Protocol {
     public static final int CAP_SOUND_PAUSED = 1024;
     /** Backups: side connections (AUTH_SIDE), BACKUP_CHECK / BACKUP_END, files of kind FILE_KIND_BACKUP; host 2.12+. */
     public static final int CAP_BACKUP = 2048;
+    /** An AUTH may take the PC over from the device controlling it (AUTH_TAKEOVER); host 2.14+. */
+    public static final int CAP_TAKEOVER = 4096;
 
     // ---- AUTH's optional last byte
     /** A side connection, for a backup: it doesn't replace the remote session (nor is it replaced by it). */
     public static final int AUTH_SIDE = 1;
+    /** Take the PC over from the device controlling it, instead of being turned away with BUSY (CAP_TAKEOVER). */
+    public static final int AUTH_TAKEOVER = 2;
+
+    // ---- AUTH_RESULT BUSY's flags, after its message (host 2.14+; then str device: the one controlling the PC)
+    /** An AUTH with AUTH_TAKEOVER takes the PC over. */
+    public static final int BUSY_TAKEOVER = 1;
 
     // ---- STREAM_PAUSE's optional byte (CAP_SOUND_PAUSED)
     /** The picture stops, the PC's sound goes on (the phone is locked, playing it). */

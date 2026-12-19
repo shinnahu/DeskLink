@@ -110,6 +110,9 @@ public final class TvMainActivity extends Activity {
 
         addCard = buildAddCard();
         col.addView(addCard, new LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = Ui.dp(this, 12);
+        col.addView(buildSettingsCard(), slp);
 
         scroll.addView(col);
         root.addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -212,6 +215,17 @@ public final class TvMainActivity extends Activity {
         LinearLayout card = card(v -> startActivity(new Intent(this, TvAddPcActivity.class)));
         card.addView(iconBox(R.drawable.ic_add, Ui.color(this, R.color.accent), null));
         TextView t = Ui.text(this, getString(R.string.tv_add_pc), 20, Ui.color(this, R.color.text), true);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tl.setMarginStart(Ui.dp(this, 16));
+        card.addView(t, tl);
+        card.setMinimumHeight(Ui.dp(this, 80));
+        return card;
+    }
+
+    private View buildSettingsCard() {
+        LinearLayout card = card(v -> startActivity(new Intent(this, TvSettingsActivity.class)));
+        card.addView(iconBox(R.drawable.ic_settings, Ui.color(this, R.color.text_dim), null));
+        TextView t = Ui.text(this, getString(R.string.settings), 20, Ui.color(this, R.color.text), true);
         LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tl.setMarginStart(Ui.dp(this, 16));
         card.addView(t, tl);

@@ -106,6 +106,7 @@ public final class SessionActivity extends Activity implements HostConnection.Li
     private TouchInput touch;
     private volatile VideoDecoder decoder;
     private final AudioPlayer audio = new AudioPlayer(); // the PC's sound
+    private final WifiAwake wifi = new WifiAwake();      // while the session is on screen
     private VideoSurface videoSurface;   // the TextureView's surface (null until it has one)
     private VideoSurface decoderSurface; // the surface the decoder draws on
     private boolean started;             // between onStart and onStop: the decoder may run
@@ -221,6 +222,7 @@ public final class SessionActivity extends Activity implements HostConnection.Li
         super.onStart();
         started = true;
         SessionService.end(this); // in front again: nothing more to keep alive
+        wifi.hold(this);
         soundInBackground = false;
         startDecoder(); // released in onStop; the TextureView keeps its surface
         if (session != null) session.onForeground();
@@ -233,6 +235,7 @@ public final class SessionActivity extends Activity implements HostConnection.Li
     protected void onStop() {
         super.onStop();
         main.removeCallbacks(statsTick);
+        wifi.release(); // (SessionService keeps Wi-Fi awake while the session stays in the background)
         if (clipboard != null) clipboard.removePrimaryClipChangedListener(clipListener);
         soundInBackground = false;
         if (session != null && !isFinishing()) {
@@ -268,6 +271,7 @@ public final class SessionActivity extends Activity implements HostConnection.Li
         if (touch != null) touch.reset(); // stops a pointer glide
         if (session != null) session.stop();
         SessionService.end(this);
+        wifi.release();
         stopDecoder();
         audio.stop();
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
@@ -949,6 +953,8 @@ public final class SessionActivity extends Activity implements HostConnection.Li
                 if (d != null) d.resetStream();
             }
         }
+        // over while kept alive in the background (taken over, say): nothing more to keep alive
+        if (s == RemoteSession.State.ENDED || s == RemoteSession.State.FAILED) SessionService.end(this);
         if (s != RemoteSession.State.LIVE && s != RemoteSession.State.WAITING_VIDEO) {
             shortcutBar.resetSilently();
             pad.resetSilently();
@@ -1023,13 +1029,21 @@ public final class SessionActivity extends Activity implements HostConnection.Li
             case ENDED:
                 switch (stateDetail) {
                     case RemoteSession.END_STOPPED_ON_PC: title = getString(R.string.conn_ended_pc); break;
-                    case RemoteSession.END_REPLACED: title = getString(R.string.conn_ended_replaced); break;
+                    case RemoteSession.END_REPLACED:
+                        title = session.otherDevice().isEmpty() ? getString(R.string.conn_ended_replaced)
+                                : getString(R.string.conn_taken_over_by, session.otherDevice());
+                        break;
                     case RemoteSession.END_HOST_EXIT: title = getString(R.string.conn_ended_host_exit); break;
                     default: title = getString(R.string.conn_disconnected);
                 }
                 bg = 0xF0000000;
-                primary = getString(R.string.reconnect);
-                onPrimary = () -> session.retryNow();
+                if (stateDetail == RemoteSession.END_REPLACED && session.canTakeOver()) {
+                    primary = getString(R.string.take_over);
+                    onPrimary = () -> session.takeOver();
+                } else {
+                    primary = getString(R.string.reconnect);
+                    onPrimary = () -> session.retryNow();
+                }
                 secondary = getString(R.string.close);
                 onSecondary = this::finishSession;
                 break;
@@ -1039,9 +1053,15 @@ public final class SessionActivity extends Activity implements HostConnection.Li
                     case RemoteSession.FAIL_UNLINKED: title = getString(R.string.conn_unlinked, hostName); break;
                     case RemoteSession.FAIL_IDENTITY: title = getString(R.string.conn_identity, hostName); break;
                     case RemoteSession.FAIL_BUSY:
-                        title = getString(R.string.conn_busy);
-                        primary = getString(R.string.retry);
-                        onPrimary = () -> session.retryNow();
+                        title = session.otherDevice().isEmpty() ? getString(R.string.conn_busy)
+                                : getString(R.string.conn_busy_by, session.otherDevice());
+                        if (session.canTakeOver()) {
+                            primary = getString(R.string.take_over);
+                            onPrimary = () -> session.takeOver();
+                        } else {
+                            primary = getString(R.string.retry);
+                            onPrimary = () -> session.retryNow();
+                        }
                         break;
                     case RemoteSession.FAIL_VERSION: title = getString(R.string.conn_version); break;
                     default: title = getString(R.string.conn_disconnected);
@@ -2296,6 +2316,8 @@ public final class SessionActivity extends Activity implements HostConnection.Li
         statsBytes = bytes;
         String soundProblem = audio.takeProblem();
         if (soundProblem != null) pcLog(soundProblem); // for the PC's log, not the screen
+        String soundReport = audio.takeReport();
+        if (soundReport != null) pcLog(soundReport);
         if (statsText.getVisibility() == View.VISIBLE) {
             String mbps = String.format(Locale.US, "%.1f", delta * 8 / 1_000_000.0);
             int w = format != null ? format.width : 0, h = format != null ? format.height : 0;

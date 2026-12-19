@@ -16,6 +16,7 @@ import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.PointerIcon;
@@ -48,9 +49,9 @@ import java.util.Map;
 
 /**
  * DeskLink TV's remote desktop screen: the PC's picture fills the TV, with its sound. A mouse or touchpad, a keyboard
- * and the TV's remote work the PC (TvInput). The remote's Back opens DeskLink's bar at the top (Keyboard, Next screen,
- * Disconnect); a mouse opens it with the small tab at the top. The connection, the picture and the sound are the phone
- * app's (RemoteSession, VideoDecoder, AudioPlayer), run the way SessionActivity runs them.
+ * and the TV's remote work the PC (TvInput). The remote's Back opens DeskLink's bar at the top (Keyboard, Game controls,
+ * Next screen, Settings, Disconnect); a mouse opens it with the small tab at the top. The connection, the picture and
+ * the sound are the phone app's (RemoteSession, VideoDecoder, AudioPlayer), run the way SessionActivity runs them.
  */
 public final class TvSessionActivity extends Activity implements HostConnection.Listener, RemoteSession.StateListener,
         TvInput.Sink, KeyInputView.Sink, VideoDecoder.Callback, TextureView.SurfaceTextureListener {
@@ -60,6 +61,7 @@ public final class TvSessionActivity extends Activity implements HostConnection.
 
     private HostStore store;
     private Prefs prefs;
+    private TvPrefs tvPrefs;
     private String hostId;
     private String hostName = "";
     private RemoteSession session;
@@ -72,8 +74,11 @@ public final class TvSessionActivity extends Activity implements HostConnection.
     private KeyInputView keyInput;
     private LinearLayout bar;
     private View barDot;
-    private TextView barName, btnKeyboard, btnNextScreen;
+    private LinearLayout barButtons; // the bar's second line (its first: the dot and the PC's name)
+    private TextView barName, btnKeyboard, btnGame, btnNextScreen;
     private FrameLayout handle;
+    private android.widget.ImageView handleIcon;
+    private FrameLayout settingsPanel;
     private LinearLayout overlay;
     private ProgressBar overlaySpinner;
     private TextView overlayTitle, overlayDetail, overlayPrimary, overlaySecondary;
@@ -84,6 +89,7 @@ public final class TvSessionActivity extends Activity implements HostConnection.
     private TvInput input;
     private volatile VideoDecoder decoder;
     private final AudioPlayer audio = new AudioPlayer();
+    private final WifiAwake wifi = new WifiAwake(); // while the session is on screen
     private VideoSurface videoSurface;   // the TextureView's surface (null until it has one)
     private VideoSurface decoderSurface; // the surface the decoder draws on
     private long decoderStartedAt;
@@ -107,7 +113,11 @@ public final class TvSessionActivity extends Activity implements HostConnection.
     private RemoteSession.State state = RemoteSession.State.CONNECTING;
     private int stateDetail;
     private long waitingSince;
-    private boolean weak, barOpen;
+    private boolean weak, barOpen, settingsOpen;
+    private boolean pcCursorShown = true; // the PC's pointer is on show (a game playing hides it)
+    private boolean mouseSeen;            // a mouse or touchpad works the PC: a game that hides the pointer gets its moves
+    private boolean noCapture;            // the TV can't hand this one's moves over (a touchpad gives its fingers instead)
+    private boolean soundOn;              // the sound setting, as the PC was last told
     private long lastInputMs;
     private int imeBottom;
     private final Matrix matrix = new Matrix();
@@ -128,6 +138,8 @@ public final class TvSessionActivity extends Activity implements HostConnection.
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC); // the volume keys set the PC's sound
         store = new HostStore(this);
         prefs = new Prefs(this);
+        tvPrefs = new TvPrefs(this);
+        soundOn = prefs.sound();
         hostId = getIntent().getStringExtra(EXTRA_HOST_ID);
         PairedHost host = hostId == null ? null : store.get(hostId);
         if (host == null) {
@@ -138,6 +150,7 @@ public final class TvSessionActivity extends Activity implements HostConnection.
         new Thread(VideoDecoder::maxSize, "dl-decoder-size").start(); // read once, off the main thread, for STREAM_START
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         input = new TvInput(this, viewport, main);
+        tvPrefs.applyTo(input);
         buildUi();
         session = new RemoteSession(store, hostId, Prefs.deviceName(this), this, this);
         session.start();
@@ -148,6 +161,7 @@ public final class TvSessionActivity extends Activity implements HostConnection.
         super.onStart();
         if (session == null) return;
         started = true;
+        wifi.hold(this);
         startDecoder(); // released in onStop; the TextureView keeps its surface
         session.onForeground();
         main.removeCallbacks(tick);
@@ -158,6 +172,7 @@ public final class TvSessionActivity extends Activity implements HostConnection.
     protected void onStop() {
         super.onStop();
         main.removeCallbacks(tick);
+        wifi.release();
         if (session != null && !isFinishing()) {
             input.reset(); // a button or a drag held on the PC lets go
             session.onBackground(false, false); // then RELEASE_ALL + STREAM_PAUSE
@@ -175,6 +190,7 @@ public final class TvSessionActivity extends Activity implements HostConnection.
         main.removeCallbacksAndMessages(null);
         if (input != null) input.reset();
         if (session != null) session.stop();
+        wifi.release();
         stopDecoder();
         audio.stop();
     }
@@ -193,11 +209,21 @@ public final class TvSessionActivity extends Activity implements HostConnection.
         return super.dispatchKeyEvent(e);
     }
 
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        updateCapture();
+    }
+
     /** Back: closes what's open; on the PC's picture it opens DeskLink's bar; otherwise it leaves. */
     @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
         if (Sheet.dismissTop(this)) return;
+        if (settingsOpen) {
+            closeSettings();
+            return;
+        }
         if (barOpen) {
             closeBar();
             return;
@@ -224,13 +250,22 @@ public final class TvSessionActivity extends Activity implements HostConnection.
 
         @SuppressLint("ClickableViewAccessibility")
         @Override
-        public boolean onTouchEvent(MotionEvent e) { return input.onMouse(e); }
+        public boolean onTouchEvent(MotionEvent e) {
+            sawPointer(e);
+            return input.onMouse(e);
+        }
 
         @Override
-        public boolean onHoverEvent(MotionEvent e) { return input.onMouse(e) || super.onHoverEvent(e); }
+        public boolean onHoverEvent(MotionEvent e) {
+            sawPointer(e);
+            return input.onMouse(e) || super.onHoverEvent(e);
+        }
 
         @Override
-        public boolean onGenericMotionEvent(MotionEvent e) { return input.onMouse(e) || super.onGenericMotionEvent(e); }
+        public boolean onGenericMotionEvent(MotionEvent e) {
+            sawPointer(e);
+            return input.onMouse(e) || super.onGenericMotionEvent(e);
+        }
 
         @Override
         public PointerIcon onResolvePointerIcon(MotionEvent e, int pointerIndex) {
@@ -239,7 +274,14 @@ public final class TvSessionActivity extends Activity implements HostConnection.
     }
 
     private void buildUi() {
-        root = new FrameLayout(this);
+        root = new FrameLayout(this) {
+            @Override
+            public boolean dispatchKeyEventPreIme(KeyEvent e) {
+                // a keyboard's keys go to the PC before the TV's on-screen keyboard sees them: it doesn't pop up
+                if (input != null && input.onKeyPreIme(e)) return true;
+                return super.dispatchKeyEventPreIme(e);
+            }
+        };
         root.setBackgroundColor(Color.BLACK);
 
         videoView = new TextureView(this);
@@ -253,6 +295,13 @@ public final class TvSessionActivity extends Activity implements HostConnection.
 
         keyInput = new KeyInputView(this);
         keyInput.setSink(this);
+        // while a game hides the PC's pointer, a mouse's moves come here as moves, not as places on the TV
+        keyInput.setOnCapturedPointerListener((v, e) -> {
+            if (input.onCaptured(e)) return true;
+            noCapture = true; // a touchpad: it goes on as a pointer over the picture
+            updateCapture();
+            return true;
+        });
         root.addView(keyInput, new FrameLayout.LayoutParams(1, 1));
 
         weakBanner = Ui.text(this, getString(R.string.conn_weak), 15, Color.BLACK, true);
@@ -271,6 +320,14 @@ public final class TvSessionActivity extends Activity implements HostConnection.
 
         buildHandle();
         root.addView(handle, new FrameLayout.LayoutParams(dp(64), dp(26), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+
+        settingsPanel = new FrameLayout(this);
+        settingsPanel.setBackgroundColor(Ui.color(this, R.color.bg)); // opaque: the PC's picture doesn't show through
+        settingsPanel.setPadding(dp(36), 0, TvUi.edgeX(this), 0);
+        settingsPanel.setClickable(true); // a click on the settings is not a click on the PC under them
+        settingsPanel.setVisibility(View.GONE);
+        int sw = Math.min(dp(600), Math.round(getResources().getDisplayMetrics().widthPixels * 0.62f));
+        root.addView(settingsPanel, new FrameLayout.LayoutParams(sw, MATCH, Gravity.END));
 
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (r - l != or - ol || b - t != ob - ot) placeVideo();
@@ -294,10 +351,10 @@ public final class TvSessionActivity extends Activity implements HostConnection.
     private void buildHandle() {
         handle = new FrameLayout(this);
         handle.setBackground(Ui.ripple(Ui.rounded(0xCC0D1117, dp(13)), dp(13)));
-        android.widget.ImageView chev = new android.widget.ImageView(this);
-        chev.setImageResource(R.drawable.ic_expand_more);
-        chev.setImageTintList(ColorStateList.valueOf(Ui.color(this, R.color.text)));
-        handle.addView(chev, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        handleIcon = new android.widget.ImageView(this);
+        handleIcon.setImageResource(R.drawable.ic_expand_more); // the game controls' pad while they're on
+        handleIcon.setImageTintList(ColorStateList.valueOf(Ui.color(this, R.color.text)));
+        handle.addView(handleIcon, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
         handle.setContentDescription(getString(R.string.tb_show));
         handle.setOnClickListener(v -> openBar());
         handle.setFocusable(false); // the remote opens the bar with Back
@@ -306,35 +363,57 @@ public final class TvSessionActivity extends Activity implements HostConnection.
 
     private void buildBar() {
         bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setOrientation(LinearLayout.VERTICAL);
         bar.setBackgroundColor(0xE60D1117);
-        bar.setPadding(TvUi.edgeX(this), dp(18), TvUi.edgeX(this), dp(14));
+        bar.setPadding(TvUi.edgeX(this), dp(16), TvUi.edgeX(this), dp(14));
         bar.setClickable(true); // a click on the bar is not a click on the PC under it
         bar.setFocusable(false);
 
+        // the PC's name on a line of its own: the buttons take the whole width under it, in every language
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
         barDot = new View(this);
-        bar.addView(barDot, new LinearLayout.LayoutParams(dp(10), dp(10)));
+        head.addView(barDot, new LinearLayout.LayoutParams(dp(10), dp(10)));
         barName = Ui.text(this, hostName, 18, Ui.color(this, R.color.text), true);
         barName.setSingleLine(true);
         barName.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(0, WRAP, 1f);
         nl.setMarginStart(dp(12));
-        nl.setMarginEnd(dp(12));
-        bar.addView(barName, nl);
+        head.addView(barName, nl);
+        LinearLayout.LayoutParams hdl = new LinearLayout.LayoutParams(MATCH, WRAP);
+        hdl.setMarginStart(dp(4));
+        bar.addView(head, hdl);
+
+        barButtons = new LinearLayout(this);
+        barButtons.setOrientation(LinearLayout.HORIZONTAL);
+        barButtons.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(MATCH, WRAP);
+        bl.topMargin = dp(10);
+        bar.addView(barButtons, bl);
 
         btnKeyboard = barButton(R.drawable.ic_keyboard, R.string.tb_keyboard, v -> {
             closeBar();
             showKeyboard();
         });
+        btnGame = barButton(R.drawable.ic_gamepad, R.string.tv_game_controls, v -> {
+            setGame(!input.game());
+            closeBar(); // straight to the game
+        });
         btnNextScreen = barButton(R.drawable.ic_screen_next, R.string.tb_screen_next, v -> nextScreen());
+        ImageButton gear = Ui.iconButton(this, R.drawable.ic_settings, Ui.color(this, R.color.text),
+                getString(R.string.settings), v -> openSettings());
+        TvUi.focusRing(gear, dp(24));
+        LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(dp(48), dp(48));
+        gl.setMarginStart(dp(10));
+        barButtons.addView(gear, gl);
         barButton(R.drawable.ic_power, R.string.disconnect, v -> finishSession());
         ImageButton hide = Ui.iconButton(this, R.drawable.ic_expand_less, Ui.color(this, R.color.text),
                 getString(R.string.tb_hide), v -> closeBar());
         TvUi.focusRing(hide, dp(24));
         LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(dp(48), dp(48));
         hl.setMarginStart(dp(10));
-        bar.addView(hide, hl);
+        barButtons.addView(hide, hl);
         bar.setVisibility(View.GONE);
     }
 
@@ -351,8 +430,8 @@ public final class TvSessionActivity extends Activity implements HostConnection.
         }
         TvUi.focusRing(b, dp(24));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        lp.setMarginStart(dp(10));
-        bar.addView(b, lp);
+        if (barButtons.getChildCount() > 0) lp.setMarginStart(dp(10));
+        barButtons.addView(b, lp);
         return b;
     }
 
@@ -418,6 +497,59 @@ public final class TvSessionActivity extends Activity implements HostConnection.
         refreshChrome();
     }
 
+    // ---- the game controls: the remote's buttons are a game's keys (TvInput), until they're switched off again
+
+    private void setGame(boolean on) {
+        input.setGame(on);
+        float r = dp(24);
+        btnGame.setBackground(Ui.ripple(on ? Ui.rounded(Ui.color(this, R.color.accent), r)
+                : Ui.roundedStroke(Color.TRANSPARENT, Ui.color(this, R.color.stroke), dp(1), r), r));
+        TvUi.focusRing(btnGame, r); // (white on the fill)
+        int fg = on ? Color.WHITE : Ui.color(this, R.color.text);
+        btnGame.setTextColor(fg);
+        Drawable d = btnGame.getCompoundDrawablesRelative()[0];
+        if (d != null) d.setTint(fg);
+        handleIcon.setImageResource(on ? R.drawable.ic_gamepad : R.drawable.ic_expand_more);
+    }
+
+    // ---- settings, beside the picture (TvSettings)
+
+    private void openSettings() {
+        if (settingsOpen) return;
+        input.reset();
+        barOpen = false;
+        bar.setVisibility(View.GONE);
+        settingsOpen = true;
+        keyInput.setFocusable(false); // the arrows stay on the settings
+        TvSettings s = new TvSettings(this, this::settingsChanged);
+        settingsPanel.removeAllViews();
+        settingsPanel.addView(s.view, match());
+        settingsPanel.setVisibility(View.VISIBLE);
+        s.firstRow().requestFocus();
+        refreshChrome();
+    }
+
+    private void closeSettings() {
+        if (!settingsOpen) return;
+        settingsOpen = false;
+        settingsPanel.setVisibility(View.GONE);
+        settingsPanel.removeAllViews();
+        keyInput.setFocusableInTouchMode(true); // (and focusable again)
+        keyInput.requestFocus();
+        refreshChrome();
+    }
+
+    /** A setting changed: the remote's at once; the sound as the phone does it (SessionActivity, K_SOUND). */
+    private void settingsChanged() {
+        tvPrefs.applyTo(input);
+        boolean on = prefs.sound();
+        if (on == soundOn) return;
+        soundOn = on;
+        if (!on) audio.stop();
+        HostConnection c = conn();
+        if (c != null) c.setOptions(false, soundWanted());
+    }
+
     private void refreshBar() {
         int n = hostInfo != null ? hostInfo.monitors.size() : 0;
         btnNextScreen.setVisibility(n > 1 ? View.VISIBLE : View.GONE);
@@ -428,9 +560,31 @@ public final class TvSessionActivity extends Activity implements HostConnection.
     private void refreshChrome() {
         boolean live = isLive();
         if (!live && barOpen) closeBar();
-        handle.setVisibility(live && !barOpen ? View.VISIBLE : View.GONE);
+        if (!live && settingsOpen) closeSettings();
+        handle.setVisibility(live && !barOpen && !settingsOpen ? View.VISIBLE : View.GONE);
         weakBanner.setVisibility(weak && live ? View.VISIBLE : View.GONE);
         barDot.setBackground(Ui.circle(Ui.color(this, weak ? R.color.amber : R.color.green)));
+        updateCapture();
+    }
+
+    // ---- a mouse, while a game hides the PC's pointer
+
+    private void sawPointer(MotionEvent e) {
+        if (mouseSeen || !e.isFromSource(InputDevice.SOURCE_MOUSE)) return;
+        mouseSeen = true;
+        updateCapture();
+    }
+
+    /**
+     * While a game hides the PC's pointer, the TV hands a mouse's moves over (pointer capture): they go to the PC as a
+     * real mouse's, so the game's camera turns as far as the mouse goes, instead of stopping at the edge of the TV.
+     */
+    private void updateCapture() {
+        if (keyInput == null) return;
+        boolean want = mouseSeen && !noCapture && relativeMouse() && isLive() && !barOpen && !settingsOpen
+                && hasWindowFocus();
+        if (want && !keyInput.hasPointerCapture() && keyInput.hasFocus()) keyInput.requestPointerCapture();
+        else if (!want && keyInput.hasPointerCapture()) keyInput.releasePointerCapture();
     }
 
     // ---- screens (as on the phone, without "all screens")
@@ -590,13 +744,21 @@ public final class TvSessionActivity extends Activity implements HostConnection.
             case ENDED:
                 switch (stateDetail) {
                     case RemoteSession.END_STOPPED_ON_PC: title = getString(R.string.conn_ended_pc); break;
-                    case RemoteSession.END_REPLACED: title = getString(R.string.conn_ended_replaced); break;
+                    case RemoteSession.END_REPLACED:
+                        title = session.otherDevice().isEmpty() ? getString(R.string.conn_ended_replaced)
+                                : getString(R.string.conn_taken_over_by, session.otherDevice());
+                        break;
                     case RemoteSession.END_HOST_EXIT: title = getString(R.string.conn_ended_host_exit); break;
                     default: title = getString(R.string.conn_disconnected);
                 }
                 bg = 0xF0000000;
-                primary = getString(R.string.reconnect);
-                onPrimary = () -> session.retryNow();
+                if (stateDetail == RemoteSession.END_REPLACED && session.canTakeOver()) {
+                    primary = getString(R.string.take_over);
+                    onPrimary = () -> session.takeOver();
+                } else {
+                    primary = getString(R.string.reconnect);
+                    onPrimary = () -> session.retryNow();
+                }
                 secondary = getString(R.string.close);
                 onSecondary = this::finishSession;
                 break;
@@ -606,9 +768,15 @@ public final class TvSessionActivity extends Activity implements HostConnection.
                     case RemoteSession.FAIL_UNLINKED: title = getString(R.string.tv_conn_unlinked, hostName); break;
                     case RemoteSession.FAIL_IDENTITY: title = getString(R.string.conn_identity, hostName); break;
                     case RemoteSession.FAIL_BUSY:
-                        title = getString(R.string.conn_busy);
-                        primary = getString(R.string.retry);
-                        onPrimary = () -> session.retryNow();
+                        title = session.otherDevice().isEmpty() ? getString(R.string.conn_busy)
+                                : getString(R.string.conn_busy_by, session.otherDevice());
+                        if (session.canTakeOver()) {
+                            primary = getString(R.string.take_over);
+                            onPrimary = () -> session.takeOver();
+                        } else {
+                            primary = getString(R.string.retry);
+                            onPrimary = () -> session.retryNow();
+                        }
                         break;
                     case RemoteSession.FAIL_VERSION: title = getString(R.string.conn_version); break;
                     default: title = getString(R.string.conn_disconnected);
@@ -762,6 +930,10 @@ public final class TvSessionActivity extends Activity implements HostConnection.
     public void onCursorState(int x, int y, boolean visible, int sid) {
         main.post(() -> {
             cursorView.setCursorVisible(visible);
+            if (visible != pcCursorShown) {
+                pcCursorShown = visible;
+                updateCapture();
+            }
             if (sid != shapeId) {
                 shapeId = sid;
                 cursorView.setShape(shapes.get(sid));
@@ -941,6 +1113,8 @@ public final class TvSessionActivity extends Activity implements HostConnection.
         }
         String soundProblem = audio.takeProblem();
         if (soundProblem != null) pcLog(soundProblem);
+        String soundReport = audio.takeReport();
+        if (soundReport != null) pcLog(soundReport);
     }
 
     /** A line for the PC's log (PC 2.9 and later). Any thread. */
@@ -990,7 +1164,21 @@ public final class TvSessionActivity extends Activity implements HostConnection.
     public boolean inputEnabled() { return isLive(); }
 
     @Override
-    public boolean keysToBar() { return barOpen; }
+    public boolean keysToBar() { return barOpen || settingsOpen; }
+
+    @Override
+    public boolean relativeMouse() {
+        Messages.HostInfo i = hostInfo;
+        return !pcCursorShown && i != null && i.can(Protocol.CAP_REL_MOUSE);
+    }
+
+    @Override
+    public void moveBy(int dx, int dy) {
+        lastInputMs = SystemClock.uptimeMillis();
+        HostConnection c = conn();
+        if (c != null) c.mouseRel(dx, dy);
+        updateCursor();
+    }
 
     @Override
     public void movePointer(float x, float y) {

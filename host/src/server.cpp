@@ -230,8 +230,11 @@ void Server::HandleConnection(SOCKET s, std::string peer) {
         if (m[0] == msg::AUTH) r.u16();
         uint8_t replyType = m[0] == msg::AUTH ? msg::AUTH_RESULT : msg::STATUS_RESULT;
         if (!r.ok) return;
-        // phones from 2.17: a side connection for a backup (authflag::SIDE), beside the remote session
-        bool side = m[0] == msg::AUTH && r.n - r.pos >= 1 && (r.u8() & authflag::SIDE) != 0;
+        // phones from 2.17: a side connection for a backup (authflag::SIDE), beside the remote session; phone 2.18 and
+        // TV 1.1: taking the PC over from the device controlling it (authflag::TAKEOVER)
+        uint8_t aflags = m[0] == msg::AUTH && r.n - r.pos >= 1 ? r.u8() : 0;
+        bool side = (aflags & authflag::SIDE) != 0;
+        bool takeover = !side && (aflags & authflag::TAKEOVER) != 0;
         PairedDevice d;
         uint8_t st = st::OK;
         if (!g_app->cfg.FindDevice(id, d)) {
@@ -269,10 +272,13 @@ void Server::HandleConnection(SOCKET s, std::string peer) {
           g_app->cfg.TouchDevice(d.id);
           return;
         }
-        if (otherActive && !side) {  // (a backup takes nothing from whoever controls the PC)
-          SendResult(*ch, msg::AUTH_RESULT, st::BUSY, "In use by " + cur->device().name);
+        if (otherActive && !side && !takeover) {  // (a backup takes nothing from whoever controls the PC)
+          Writer w(msg::AUTH_RESULT);
+          w.u8(st::BUSY).str("In use by " + cur->device().name).u8(busyflag::TAKEOVER).str(cur->device().name);
+          ch->Send(w.b);
           return;
         }
+        if (otherActive && takeover) Log("server: %s takes the PC over from %s", d.name.c_str(), cur->device().name.c_str());
         // AUTH OK -> session
         SendResult(*ch, msg::AUTH_RESULT, st::OK, "");
         Writer hi(msg::HOST_INFO);

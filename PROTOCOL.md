@@ -131,12 +131,12 @@ host's own default gateway address (some routers pass connections from the inter
 ### Auth
 | type | name | dir | payload |
 |---|---|---|---|
-| 0x01 | AUTH | C→H | `deviceId[16] token[32] str deviceName u16 clientVersion(=1)` then, optionally, `u8 flags` (bit0 SIDE: a side connection, see below; clients 2.17+, only for a backup) |
+| 0x01 | AUTH | C→H | `deviceId[16] token[32] str deviceName u16 clientVersion(=1)` then, optionally, `u8 flags` (bit0 SIDE: a side connection, see below; clients 2.17+, only for a backup. bit1 TAKEOVER: take the PC over from the device controlling it, see "Taking over" below; capability `TAKEOVER`) |
 | 0x02 | PAIR_REQUEST | C→H | `commit[32] str deviceName str deviceModel` |
 | 0x03 | PAIR_REVEAL | C→H | `nonceC[32]` |
 | 0x04 | STATUS_QUERY | C→H | `deviceId[16] token[32]` |
 | 0x84 | STATUS_RESULT | H→C | `u8 status(0 OK,1 UNKNOWN_DEVICE,2 BAD_TOKEN) u8 flags(bit0 IN_USE by another device, bit1 SECURE_DESKTOP locked/UAC, bit2 SERVICE_MODE) str hostName str activeDeviceName u32 uptimeSeconds` |
-| 0x80 | AUTH_RESULT | H→C | `u8 status str message` |
+| 0x80 | AUTH_RESULT | H→C | `u8 status str message`; for `BUSY` (host 2.14+) then `u8 flags(bit0 TAKEOVER: an AUTH with flag TAKEOVER takes the PC over) str device` (the device controlling the PC) |
 | 0x81 | PAIR_CHALLENGE | H→C | `nonceH[32]` |
 | 0x82 | PAIR_RESULT | H→C | `u8 status` then, only if status==0: `deviceId[16] token[32] hostId[16] str hostName`; always last: `str message` |
 | 0x83 | HOST_INFO | H→C | see below |
@@ -155,7 +155,13 @@ capabilities: `1 CTRL_ALT_DEL, 2 FILES, 4 CLIPBOARD, 8 SERVICE_MODE (lock screen
 64 ALL_SCREENS` (monitor `0xFE` shows every screen at once), `128 AUDIO` (the PC's sound, see "Sound" below; host 2.7+),
 `256 SCREENSHOT` (see "Screenshots" below; host 2.8+), `512 PASTE` (`PASTE` below; host 2.10+), `1024 SOUND_PAUSED`
 (`STREAM_PAUSE` may keep the sound; host 2.12+), `2048 BACKUP` (side connections and backups, see "Backups" below;
-host 2.12+).
+host 2.12+), `4096 TAKEOVER` (`AUTH` flag TAKEOVER, see "Taking over" below; host 2.14+).
+
+Taking over (host 2.14+): an `AUTH` with flag TAKEOVER from a device the PC knows isn't turned away with `BUSY` while
+another device controls the PC: it becomes the remote session, and the other device's session ends with `BYE 2`
+followed by the new device's name. Clients send the flag only when the user asked to take the PC over (a "Take over"
+button), and keep sending it until a connection gets through; reconnecting by itself never takes the PC from anyone.
+A host before 2.14 ignores the flag (and answers `BUSY` as before, without the flags and name after the message).
 
 Side connections (host 2.12+): an `AUTH` with flag SIDE starts a connection for a phone's backup beside the remote
 session. It doesn't replace the remote session of that phone, nor is it replaced by one; it isn't turned away with
@@ -312,11 +318,12 @@ Sound and video always have priority over file data on the wire.
 | 0x51 | PONG | ↔ | `u64 t` (echo) |
 | 0x52 | NOTICE | H→C | `u8 level(0 info 1 warn 2 error) str text` |
 | 0x53 | CLIENT_LOG | C→H | `tail utf8` one line for the host's log, in English: what the client's video decoder did (which one started, which failed or gave no picture). Host 2.9+ writes it as `session <name>: phone: <line>` (at most 400 bytes, 30 lines a minute); older hosts ignore it |
-| 0x5F | BYE | ↔ | `u8 reason str message` — 0 normal, 1 stopped on the PC, 2 replaced by a newer connection, 3 host exiting, 4 protocol/auth error, 5 timeout |
+| 0x5F | BYE | ↔ | `u8 reason str message` — 0 normal, 1 stopped on the PC, 2 replaced by a newer connection, 3 host exiting, 4 protocol/auth error, 5 timeout; from the host, for 2 when another device took the PC over (host 2.14+), then `str device` (that device) |
 
 Liveness
 * Client sends PING every 1 s; host answers PONG immediately. Host sends PING every 2 s; client answers PONG.
 * Client: nothing received for 2.5 s → "weak connection" indicator; for 5 s → connection lost → close and auto-reconnect.
 * Host: nothing received for 10 s → end the session.
 * A device that reconnects while its old session still exists replaces it (old one gets `BYE 2`).
-  A *different* device gets `AUTH_RESULT BUSY` unless the active session has been silent for > 5 s.
+  A *different* device gets `AUTH_RESULT BUSY` unless the active session has been silent for > 5 s, or its `AUTH` has
+  the TAKEOVER flag (host 2.14+: the active session gets `BYE 2` and the new device's name).

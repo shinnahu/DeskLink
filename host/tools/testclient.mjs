@@ -467,8 +467,11 @@ async function main() {
   const { c: c2, creds: creds2 } = await pair('Phone B');
   auth(c2, creds2, 'Phone B');
   const busy = await recvType(c2, 0x80);
-  const bst = busy.r.u8();
-  ok(bst === 3, `B: AUTH while A is active -> BUSY (${bst}: ${busy.r.str()})`);
+  const bst = busy.r.u8(), bmsg = busy.r.str();
+  // host 2.14: then whether it can be taken over, and by whom it's controlled
+  const bfl = busy.r.o < busy.r.b.length ? busy.r.u8() : -1, bwho = bfl >= 0 ? busy.r.str() : '';
+  ok(bst === 3 && (bfl & 1) === 1 && bwho === 'Phone A',
+    `B: AUTH while A is active -> BUSY (${bst}: ${bmsg}), can take over: ${bfl}, controlled by: ${bwho}`);
   c2.close();
   // ...but B's backup isn't turned away: it takes nothing from A
   const { s: sb, st: sbst } = await side(creds2, 'Phone B');
@@ -497,9 +500,29 @@ async function main() {
   auth(c5, creds2, 'Phone B');
   const ok5 = await recvType(c5, 0x80);
   ok(ok5.r.u8() === 0, 'B can connect after A said BYE');
-  send(c5, 0x5f, u8(0), str('bye'));
+
+  // 8. take over (host 2.14): B controls the PC; A is turned away, then takes it over with the TAKEOVER flag
+  ok(await answers(c5), 'B\'s session is there');
+  const c6 = await connect();
+  auth(c6, creds, 'Phone A');
+  const ab = await recvType(c6, 0x80);
+  const abst = ab.r.u8();
+  ab.r.str();
+  const abfl = ab.r.u8(), abwho = ab.r.str();
+  ok(abst === 3 && abfl === 1 && abwho === 'Phone B', `A: BUSY (${abst}), can take over (${abfl}), controlled by ${abwho}`);
+  c6.close();
+  const c7 = await connect();
+  send(c7, 0x01, creds.deviceId, creds.token, str('Phone A'), u16(1), u8(2));
+  const tr = await recvType(c7, 0x80);
+  const tst = tr.r.u8();
+  if (tst === 0) await recvType(c7, 0x83);
+  const gone = await recvType(c5, 0x5f, 3000).catch(() => null);
+  ok(tst === 0 && gone !== null && gone.r.u8() === 2 && await answers(c7),
+    `A takes the PC over from B: AUTH ${tst}, B gets ${gone ? 'BYE 2' : 'nothing'}, A's session goes on`);
+  send(c7, 0x5f, u8(0), str('bye'));
   await new Promise((r) => setTimeout(r, 300));
   c5.close();
+  c7.close();
 
   fs.writeFileSync(path.join(WORK, 'creds.json'), JSON.stringify({ deviceId: creds.deviceId.toString('hex'), token: creds.token.toString('hex'), fp: creds.fp }));
   console.log(failures === 0 ? '\nALL PASSED' : `\n${failures} FAILURE(S)`);

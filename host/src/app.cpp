@@ -39,7 +39,12 @@ void App::ActivateSession(const std::shared_ptr<Session>& s) {
     old = active_;
     active_ = s;
   }
-  if (old && old.get() != s.get()) old->Stop(bye::REPLACED, "Replaced by a newer connection");
+  if (old && old.get() != s.get()) {
+    if (old->device().id != s->device().id)  // another device took the PC over: the old one is told which
+      old->Stop(bye::REPLACED, "Taken over by " + s->device().name, s->device().name);
+    else
+      old->Stop(bye::REPLACED, "Replaced by a newer connection");
+  }
   ui::SessionStarted(s->device().name);
 }
 
@@ -125,7 +130,7 @@ int App::PairingSecondsLeft() {
 
 uint32_t App::Capabilities() const {
   uint32_t c = caps::FILES | caps::CLIPBOARD | caps::KNOCK | caps::REL_MOUSE | caps::ALL_SCREENS | caps::AUDIO |
-               caps::SCREENSHOT | caps::PASTE | caps::SOUND_PAUSED | caps::BACKUP;
+               caps::SCREENSHOT | caps::PASTE | caps::SOUND_PAUSED | caps::BACKUP | caps::TAKEOVER;
   if (g_opt.systemMode) c |= caps::CTRL_ALT_DEL | caps::SERVICE_MODE;
   return c;
 }

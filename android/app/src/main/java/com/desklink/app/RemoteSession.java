@@ -59,6 +59,13 @@ final class RemoteSession {
     // Settings → Stay connected, while in the background: the connection stays (and comes back by itself), and the
     // PC's sound goes on (keepSound, to PCs that can: CAP_SOUND_PAUSED)
     private boolean stay, keepSound;
+    // "Take over" was pressed: connections take the PC over from the device controlling it until one gets through
+    // (only then: reconnecting by itself never takes the PC from anyone)
+    private boolean takeOver;
+    // FAIL_BUSY and END_REPLACED: the other device (as the PC names it, "" if it doesn't), and whether the PC can be
+    // taken over from it (CAP_TAKEOVER)
+    private String otherDevice = "";
+    private boolean canTakeOver;
 
     private final Runnable retry = () -> connectNow();
     private final Runnable bgDisconnect = this::backgroundDisconnect;
@@ -87,6 +94,12 @@ final class RemoteSession {
 
     boolean everConnected() { return everConnected; }
 
+    /** FAIL_BUSY: the device controlling the PC; END_REPLACED: the one that took it over ("" if the PC doesn't say). */
+    String otherDevice() { return otherDevice; }
+
+    /** FAIL_BUSY and END_REPLACED: the PC can be taken over ({@link #takeOver}). */
+    boolean canTakeOver() { return canTakeOver; }
+
     /** The README's screen pictures (PreviewShots, a unit test): no connections and no searching for PCs. */
     static boolean offline;
 
@@ -112,6 +125,12 @@ final class RemoteSession {
             c.releaseAll();
             c.disconnect();
         }
+    }
+
+    /** "Take over": connects again, taking the PC over from the device controlling it. */
+    void takeOver() {
+        takeOver = true;
+        retryNow();
     }
 
     /** "Reconnect" button / Retry. */
@@ -233,13 +252,14 @@ final class RemoteSession {
         connecting = true;
         final int myGen = ++gen;
         final ConnListener listener = new ConnListener(myGen);
+        final int authFlags = takeOver ? Protocol.AUTH_TAKEOVER : 0;
         if (attempt % 3 == 0) {
             // In parallel: if the PC's LAN address changed, discovery finds it for the next attempt.
             new Thread(() -> discoverNewAddress(host), "dl-session-discovery").start();
         }
         new Thread(() -> {
             try {
-                HostConnection c = HostConnection.connect(host, deviceName, listener, 7000);
+                HostConnection c = HostConnection.connect(host, deviceName, listener, 7000, authFlags);
                 listener.conn = c;
                 main.post(() -> onConnected(myGen, c));
             } catch (AuthException e) {
@@ -279,6 +299,7 @@ final class RemoteSession {
         everConnected = true;
         attempt = 0;
         needReconnect = false;
+        takeOver = false;
         weak = false;
         final Messages.HostInfo info = c.hostInfo();
         final String address = c.address();
@@ -315,6 +336,8 @@ final class RemoteSession {
                 onFatal(myGen, FAIL_UNLINKED, e.hostMessage);
                 break;
             case Protocol.ST_BUSY:
+                otherDevice = e.activeDevice;
+                canTakeOver = e.canTakeOver;
                 onFatal(myGen, FAIL_BUSY, e.hostMessage);
                 break;
             case Protocol.ST_VERSION:
@@ -328,6 +351,7 @@ final class RemoteSession {
     private void onFatal(int myGen, int kind, String message) {
         connecting = false;
         if (myGen != gen || stopped) return;
+        takeOver = false;
         setState(State.FAILED, kind, message);
     }
 
@@ -363,8 +387,12 @@ final class RemoteSession {
                 return;
             }
             // Replaced while we were in the background (e.g. our own reconnect or a share upload):
-            // treat as lost and reconnect when the user comes back.
-            if (info.byeReason == Protocol.BYE_REPLACED && !background) {
+            // treat as lost and reconnect when the user comes back. Taken over by another device (the PC says which):
+            // over, in the background too (coming back by itself would only be turned away, or take the PC back).
+            if (info.byeReason == Protocol.BYE_REPLACED && (!background || !info.by.isEmpty())) {
+                Messages.HostInfo hi = old == null ? null : old.hostInfo();
+                otherDevice = info.by;
+                canTakeOver = hi != null && hi.can(Protocol.CAP_TAKEOVER);
                 setState(State.ENDED, END_REPLACED, info.message);
                 return;
             }
