@@ -1,6 +1,6 @@
 # DeskLink - control your PC from your phone
 
-A lightweight remote desktop made of two small programs, with no browser, no Chrome, and no cloud account:
+A lightweight remote desktop made of small programs, with no browser, no Chrome, and no cloud account:
 
 | part | file | size |
 |---|---|---|
@@ -8,7 +8,7 @@ A lightweight remote desktop made of two small programs, with no browser, no Chr
 | Android app (your phone) | `dist/DeskLink.apk` | 213 KB (version 2.17) |
 | TV app (Google TV, Android TV) | `dist/DeskLink-TV.apk` | 91 KB (version 1.0) |
 
-On GitHub, both files are attached to the latest release (*Releases*, on the right of the repository page) rather than
+On GitHub, the three files are attached to the latest release (*Releases*, on the right of the repository page) rather than
 kept in the code; older releases are removed.
 
 ## Preview
@@ -381,9 +381,9 @@ installs next to the phone app and doesn't change it. The PC side is the same De
    Host → *Pair a phone*, check the code, **Allow**.
 
 **Using it**
-* A keyboard with a touchpad (the small wireless kind with a USB dongle): the touchpad moves the PC's pointer, a tap
-  or the left button clicks, the right button right-clicks, two fingers scroll. The keys type on the PC; play/pause,
-  next and previous work the PC's player; the volume keys set the TV's volume. A mouse works the same way.
+* A keyboard with a touchpad (the small wireless kind with a USB dongle): the touchpad moves the PC's pointer, and its
+  clicks, right clicks and scrolling go to the PC. The keys type on the PC; play/pause, next and previous go to the PC
+  as its media keys; the volume keys set the TV's volume. A mouse works the same way.
 * The TV's remote: the arrows move the PC's pointer (slowly at first, faster the longer you hold them), OK clicks,
   holding OK right-clicks, and holding OK while you press an arrow drags.
 * **Back** on the remote opens DeskLink's bar at the top: *Keyboard* (the TV's on-screen keyboard, for typing on the
