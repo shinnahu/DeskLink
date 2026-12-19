@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DeskLink TV's own words. Everything else (connecting, pairing, the PC's states) is the phone app's strings.xml. -->
+<resources>
+    <string name="tv_app_name" translatable="false">DeskLink TV</string>
+    <string name="tv_pcs">Your PCs</string>
+    <string name="tv_add_pc">Add a PC</string>
+    <string name="tv_empty_body">Install DeskLink Host on your Windows PC, then choose “Add a PC” while this TV is on the same network as the PC.</string>
+    <string name="tv_add_steps">1. On the PC, open DeskLink Host and choose “Pair a phone”.\n2. Pick the PC here.\n3. Check that the PC shows the same code, then click Allow on the PC.</string>
+    <string name="tv_add_nearby">PCs on this network</string>
+    <string name="tv_add_none_found">No PCs found yet. Make sure DeskLink Host is running and this TV is on the same network as the PC.</string>
+    <string name="tv_pair_err_denied">The PC did not allow this TV.</string>
+    <string name="tv_status_unlinked">Not linked anymore — select it to pair again</string>
+    <string name="tv_forget_body">This TV will stop connecting to this PC.</string>
+    <string name="tv_conn_unlinked">This TV is no longer linked to %1$s. Forget the PC and pair it again.</string>
+    <string name="tv_conn_unreachable_hint">Make sure the PC is on and DeskLink Host is running. Still retrying…</string>
+</resources>

@@ -1,0 +1,91 @@
+plugins {
+    id 'com.android.application'
+}
+
+// DeskLink TV: an app of its own (com.desklink.tv) for TVs with Google TV or Android TV. It is built from the phone
+// app's code as it is (the connection, the picture, the sound, the pointer: ../app/src/main) and its own screens
+// (src/main), so a fix to the shared parts reaches both apps, and the phone app itself doesn't change.
+
+def keystorePropsFile = rootProject.file('keystore.properties')
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+
+android {
+    // the phone app's package: its classes and resources compile here unchanged
+    namespace 'com.desklink.app'
+    compileSdk 35
+    buildToolsVersion "35.0.0"
+
+    defaultConfig {
+        applicationId "com.desklink.tv"
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName "1.0"
+    }
+
+    sourceSets {
+        main {
+            manifest.srcFile 'src/main/AndroidManifest.xml'
+            java.srcDirs = ['../app/src/main/java', 'src/main/java']
+            res.srcDirs = ['../app/src/main/res', 'src/main/res']
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (keystorePropsFile.exists()) {
+                storeFile rootProject.file(keystoreProps['storeFile'])
+                storePassword keystoreProps['storePassword']
+                keyAlias keystoreProps['keyAlias']
+                keyPassword keystoreProps['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), '../app/proguard-rules.pro'
+            if (keystorePropsFile.exists()) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            all {
+                // TvShots draws the TV screens' pictures, only when asked: -Ppreviews=<folder>
+                it.systemProperty 'desklink.previews', (project.findProperty('previews') ?: '')
+                it.maxHeapSize = '2g'
+            }
+        }
+    }
+
+    dependenciesInfo {
+        includeInApk false
+        includeInBundle false
+    }
+}
+
+dependencies {
+    implementation project(':core')
+    // tests only (not in the app): Robolectric runs Android's code on the PC
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.17'
+}

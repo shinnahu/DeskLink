@@ -6,6 +6,7 @@ A lightweight remote desktop made of two small programs, with no browser, no Chr
 |---|---|---|
 | Windows host (your PC) | `dist/DeskLinkHost.exe` | 775 KB (version 2.13), no install required to try |
 | Android app (your phone) | `dist/DeskLink.apk` | 213 KB (version 2.17) |
+| TV app (Google TV, Android TV) | `dist/DeskLink-TV.apk` | 91 KB (version 1.0) |
 
 On GitHub, both files are attached to the latest release (*Releases*, on the right of the repository page) rather than
 kept in the code; older releases are removed.
@@ -26,6 +27,16 @@ stand-in.
 | A gaming profile's buttons | Settings: Gaming mode | Settings: staying connected, a backup under way |
 |---|---|---|
 | <img src="docs/phone-bindings.png" alt="The binding editor: what each button does on the PC" width="240"> | <img src="docs/phone-settings-gaming.png" alt="The Gaming mode settings" width="240"> | <img src="docs/phone-settings-backup.png" alt="Settings: Stay connected in the background, and Back up photos and videos with a backup under way (how many, how much, Stop)" width="240"> |
+
+On a TV (DeskLink TV, section 5), drawn the same way at a 1080p TV's size. The blue ring is where the remote is.
+
+| Your PCs | Add a PC | The code to compare |
+|---|---|---|
+| <img src="docs/tv-pcs.png" alt="DeskLink TV: the list of PCs, OFFICE-PC online and STUDIO-PC offline, and Add a PC" width="280"> | <img src="docs/tv-add.png" alt="DeskLink TV: Add a PC, with the PCs found on the network and a field for an address" width="280"> | <img src="docs/tv-pairing.png" alt="DeskLink TV: the 6-digit code to compare with the PC's" width="280"> |
+
+| Connecting | Connected | The bar (Back on the remote) |
+|---|---|---|
+| <img src="docs/tv-connecting.png" alt="DeskLink TV: connecting to OFFICE-PC, with Cancel" width="280"> | <img src="docs/tv-session.png" alt="DeskLink TV: the PC's screen on the TV, with the PC's pointer and the small tab at the top" width="280"> | <img src="docs/tv-bar.png" alt="DeskLink TV: the bar with Keyboard, Next screen and Disconnect" width="280"> |
 
 Linking a phone, on the PC: DeskLink waits for the phone, shows the code to compare, and the phone is linked.
 
@@ -356,6 +367,31 @@ Only paired phones get in from the internet. A connection from outside must star
 phone's secret (a "knock"), and anything else is dropped before DeskLink reads it. A new phone can only be paired at
 home.
 
+## 5. On a TV (DeskLink TV)
+
+`DeskLink-TV.apk` is a separate app for TVs with Google TV or Android TV (a Chromecast with Google TV, for example). It
+installs next to the phone app and doesn't change it. The PC side is the same DeskLink Host.
+
+**Installing it**
+1. Turn on the TV's developer options: on Google TV, *Settings → System → About*, then press OK on *Android TV OS
+   build* seven times.
+2. Copy `DeskLink-TV.apk` to the TV (a USB stick, for example) and open it with a file manager on the TV. The first
+   time, the TV asks to allow installing apps from that file manager; allow it.
+3. *DeskLink TV* is in the TV's apps. Open it → **Add a PC**, and pair it as a phone is paired: on the PC, DeskLink
+   Host → *Pair a phone*, check the code, **Allow**.
+
+**Using it**
+* A keyboard with a touchpad (the small wireless kind with a USB dongle): the touchpad moves the PC's pointer, a tap
+  or the left button clicks, the right button right-clicks, two fingers scroll. The keys type on the PC; play/pause,
+  next and previous work the PC's player; the volume keys set the TV's volume. A mouse works the same way.
+* The TV's remote: the arrows move the PC's pointer (slowly at first, faster the longer you hold them), OK clicks,
+  holding OK right-clicks, and holding OK while you press an arrow drags.
+* **Back** on the remote opens DeskLink's bar at the top: *Keyboard* (the TV's on-screen keyboard, for typing on the
+  PC), *Next screen* (when the PC has more than one), *Disconnect*. Back closes it again. With a mouse, the small tab at
+  the top opens it.
+* The PC's sound plays on the TV.
+* Files, the clipboard, screenshots, Gaming mode and the settings are the phone app's; the TV app doesn't have them.
+
 ## Family use
 
 Each person runs `DeskLinkHost.exe` on their own PC and pairs their own phone. A PC accepts only phones that someone
@@ -638,6 +674,9 @@ Checked on this PC:
   adapter found it; it doesn't answer a search sent straight to it; its description answered at the address where it
   was found. Nothing was added to the router.
 
+* DeskLink TV 1.0, on this PC only: its input (a mouse and a touchpad, a keyboard, the remote; 19 unit tests) and
+  its screens, drawn by its own code at a TV's size.
+
 Not yet verified:
 * the installed-service features (lock screen, UAC, Ctrl+Alt+Del);
 * a long session on the virtual screen from the phone, and a virtual screen taken away while it's the only screen
@@ -669,11 +708,13 @@ Not yet verified:
   address from last time when the search finds nothing (the test build never looks for the real router); whether
   Windows' own signals for waking up and for a network change reach the installed service (the test only simulated
   them); and the PC that couldn't be reached, reached over mobile data.
+* DeskLink TV 1.0 on a real TV: installing it, the remote, a keyboard with a touchpad, the picture and the sound.
 
 ## Build from source
 
 * PC: `host\build.cmd` (Visual Studio 2022 C++). Details in [host/README.md](host/README.md).
-* Phone: `cd android && gradlew assembleRelease` (JDK 17+, Android SDK 35).
+* Phone: `cd android && gradlew :app:assembleRelease` (JDK 17+, Android SDK 35).
+* TV: `cd android && gradlew :tv:assembleRelease` (built from the phone app's code plus its own screens in `android/tv`).
 * Wire protocol: [PROTOCOL.md](PROTOCOL.md).
 
 ## License

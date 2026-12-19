@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "DeskLink"
-include ':core', ':app'
+include ':core', ':app', ':tv'
